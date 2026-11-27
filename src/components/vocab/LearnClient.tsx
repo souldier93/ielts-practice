@@ -1,0 +1,1293 @@
+'use client';
+
+import Link from 'next/link';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Brain,
+  Check,
+  ChevronDown,
+  Layers,
+  ListChecks,
+  Moon,
+  PenLine,
+  RotateCcw,
+  Settings,
+  Shuffle,
+  Star,
+  Sun,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
+import {
+  buildMultipleChoiceOptions,
+  DEFAULT_LEARN_OPTIONS,
+  isWrittenVocabAnswerCorrect,
+  pickAnswerLanguage,
+  pickQuestionKind,
+  selectNextLearnRound,
+} from '@/lib/vocab-utils';
+import type {
+  LearnOptions,
+  VocabCardWithProgress,
+  VocabDeck,
+} from '@/lib/vocab-types';
+
+interface LearnClientProps {
+  deck: VocabDeck;
+  initialCards: VocabCardWithProgress[];
+  initialStarredOnly: boolean;
+  isLoggedIn: boolean;
+}
+
+interface RoundOutcome {
+  cardId: string;
+  correct: boolean;
+}
+
+export function LearnClient({
+  deck,
+  initialCards,
+  initialStarredOnly,
+  isLoggedIn,
+}: LearnClientProps) {
+  const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
+  const [darkStudyTheme, setDarkStudyTheme] = useState(true);
+  const [options, setOptions] = useState<LearnOptions>(() => ({
+    ...DEFAULT_LEARN_OPTIONS,
+    starredOnly:
+      initialStarredOnly && initialCards.some((c) => c.is_starred),
+  }));
+
+  // Draft state inside "Tùy chọn" modal before clicking "Lưu"
+  const [draftOptions, setDraftOptions] = useState<LearnOptions>(options);
+  const [showOptionsModal, setShowOptionsModal] = useState(false);
+  const [showModeMenu, setShowModeMenu] = useState(false);
+
+  // Round session state
+  const [roundCardIds, setRoundCardIds] = useState<string[]>(() =>
+    selectNextLearnRound(initialCards, {
+      shuffle: false,
+      starredOnly:
+        initialStarredOnly && initialCards.some((c) => c.is_starred),
+      roundSize: DEFAULT_LEARN_OPTIONS.roundSize,
+    }).map((c) => c.id)
+  );
+  const [stepIndex, setStepIndex] = useState(0);
+  const [roundNumber, setRoundNumber] = useState(0);
+  const [phase, setPhase] = useState<'question' | 'checkpoint'>(() =>
+    selectNextLearnRound(initialCards, {
+      shuffle: false,
+      starredOnly:
+        initialStarredOnly && initialCards.some((c) => c.is_starred),
+      roundSize: DEFAULT_LEARN_OPTIONS.roundSize,
+    }).length > 0
+      ? 'question'
+      : 'checkpoint'
+  );
+  const [roundOutcomes, setRoundOutcomes] = useState<RoundOutcome[]>([]);
+
+  // Per-question UI interaction state
+  const [cardRevealed, setCardRevealed] = useState(false);
+  const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(null);
+  const [writtenInput, setWrittenInput] = useState('');
+  const [answerFeedback, setAnswerFeedback] = useState<
+    null | { correct: boolean; expectedText: string; canOverride?: boolean }
+  >(null);
+
+  const cardMap = useMemo(
+    () => new Map(cards.map((c) => [c.id, c])),
+    [cards]
+  );
+
+  const eligiblePool = useMemo(
+    () =>
+      options.starredOnly ? cards.filter((c) => c.is_starred) : cards,
+    [cards, options.starredOnly]
+  );
+
+  const starredCount = useMemo(
+    () => cards.filter((c) => c.is_starred).length,
+    [cards]
+  );
+
+  const masteredCount = useMemo(
+    () => eligiblePool.filter((c) => c.learn_status === 'mastered').length,
+    [eligiblePool]
+  );
+
+  const totalPoolCount = eligiblePool.length;
+  const overallPercent =
+    totalPoolCount > 0 ? Math.round((masteredCount / totalPoolCount) * 100) : 0;
+
+  const activeCard =
+    phase === 'question' ? cardMap.get(roundCardIds[stepIndex]) ?? null : null;
+
+  const questionKind = useMemo(
+    () => pickQuestionKind(options, stepIndex, cards.length),
+    [options, stepIndex, cards.length]
+  );
+
+  const answerLang = useMemo(
+    () => pickAnswerLanguage(options, stepIndex),
+    [options, stepIndex]
+  );
+
+  const mcChoices = useMemo(() => {
+    if (!activeCard || questionKind !== 'multiple_choice') return [];
+    return buildMultipleChoiceOptions(activeCard, cards, answerLang, roundNumber);
+  }, [activeCard, answerLang, cards, questionKind, roundNumber]);
+
+  const persistProgress = useCallback(
+    (cardId: string, patch: Record<string, unknown>) => {
+      if (!isLoggedIn) return;
+      void fetch('/api/vocab/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardId,
+          deckId: deck.id,
+          ...patch,
+        }),
+      }).catch(() => {});
+    },
+    [deck.id, isLoggedIn]
+  );
+
+  const toggleStar = useCallback(
+    (card: VocabCardWithProgress) => {
+      const nextStar = !card.is_starred;
+      setCards((prev) =>
+        prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
+      );
+      persistProgress(card.id, { is_starred: nextStar });
+    },
+    [persistProgress]
+  );
+
+  const resetQuestionInputs = useCallback(() => {
+    setCardRevealed(false);
+    setSelectedChoiceId(null);
+    setWrittenInput('');
+    setAnswerFeedback(null);
+  }, []);
+
+  const advanceQuestion = useCallback(() => {
+    resetQuestionInputs();
+    if (stepIndex + 1 >= roundCardIds.length) {
+      setPhase('checkpoint');
+    } else {
+      setStepIndex((i) => i + 1);
+    }
+  }, [resetQuestionInputs, roundCardIds.length, stepIndex]);
+
+  const recordAnswerOutcome = useCallback(
+    (card: VocabCardWithProgress, correct: boolean, autoAdvance: boolean) => {
+      playVocabSound(correct ? 'correct' : 'wrong', options.soundEffects);
+
+      const nextStatus = correct ? 'mastered' : 'learning';
+      setCards((prev) =>
+        prev.map((c) =>
+          c.id === card.id
+            ? {
+                ...c,
+                learn_status: nextStatus,
+                correct_count: c.correct_count + (correct ? 1 : 0),
+                wrong_count: c.wrong_count + (correct ? 0 : 1),
+              }
+            : c
+        )
+      );
+
+      persistProgress(card.id, {
+        learn_status: nextStatus,
+        incrementCorrect: correct,
+        incrementWrong: !correct,
+      });
+
+      setRoundOutcomes((prev) => [...prev, { cardId: card.id, correct }]);
+
+      if (autoAdvance) {
+        if (stepIndex + 1 >= roundCardIds.length) {
+          resetQuestionInputs();
+          setPhase('checkpoint');
+        } else {
+          resetQuestionInputs();
+          setStepIndex((i) => i + 1);
+        }
+      }
+    },
+    [
+      options.soundEffects,
+      persistProgress,
+      resetQuestionInputs,
+      roundCardIds.length,
+      stepIndex,
+    ]
+  );
+
+  const handleSelectMultipleChoice = useCallback(
+    (choice: { cardId: string; label: string; isCorrect: boolean }) => {
+      if (!activeCard || answerFeedback) return;
+      setSelectedChoiceId(choice.cardId);
+      const expectedText =
+        answerLang === 'en' ? activeCard.term : activeCard.definition;
+      setAnswerFeedback({ correct: choice.isCorrect, expectedText });
+      recordAnswerOutcome(activeCard, choice.isCorrect, false);
+    },
+    [activeCard, answerFeedback, answerLang, recordAnswerOutcome]
+  );
+
+  const handleWrittenSubmit = useCallback(
+    (e?: FormEvent) => {
+      e?.preventDefault();
+      if (!activeCard || answerFeedback) return;
+      const expectedText =
+        answerLang === 'en' ? activeCard.term : activeCard.definition;
+      const correct = isWrittenVocabAnswerCorrect(writtenInput, expectedText);
+      setAnswerFeedback({
+        correct,
+        expectedText,
+        canOverride: !correct && writtenInput.trim().length > 0,
+      });
+      recordAnswerOutcome(activeCard, correct, false);
+    },
+    [activeCard, answerFeedback, answerLang, recordAnswerOutcome, writtenInput]
+  );
+
+  const handleSkipDontKnow = useCallback(() => {
+    if (!activeCard || answerFeedback) return;
+    const expectedText =
+      answerLang === 'en' ? activeCard.term : activeCard.definition;
+    setAnswerFeedback({ correct: false, expectedText, canOverride: false });
+    recordAnswerOutcome(activeCard, false, false);
+  }, [activeCard, answerFeedback, answerLang, recordAnswerOutcome]);
+
+  const handleOverrideCorrect = useCallback(() => {
+    if (!activeCard) return;
+    setCards((prev) =>
+      prev.map((c) =>
+        c.id === activeCard.id ? { ...c, learn_status: 'mastered' } : c
+      )
+    );
+    setRoundOutcomes((prev) =>
+      prev.map((o, idx) =>
+        idx === prev.length - 1 ? { ...o, correct: true } : o
+      )
+    );
+    persistProgress(activeCard.id, {
+      learn_status: 'mastered',
+      incrementCorrect: true,
+    });
+    advanceQuestion();
+  }, [activeCard, advanceQuestion, persistProgress]);
+
+  const startNextRound = useCallback(
+    (sourceCards?: VocabCardWithProgress[], overrideOpts?: LearnOptions) => {
+      const targetCards = sourceCards ?? cards;
+      const activeOpts = overrideOpts ?? options;
+      const nextRound = selectNextLearnRound(targetCards, {
+        shuffle: activeOpts.shuffle,
+        starredOnly: activeOpts.starredOnly,
+        roundSize: activeOpts.roundSize,
+      });
+
+      resetQuestionInputs();
+      setRoundOutcomes([]);
+      setStepIndex(0);
+      setRoundNumber((r) => r + 1);
+      setRoundCardIds(nextRound.map((c) => c.id));
+      setPhase(nextRound.length > 0 ? 'question' : 'checkpoint');
+    },
+    [cards, options, resetQuestionInputs]
+  );
+
+  const handleRestartLearn = useCallback(async () => {
+    if (isLoggedIn) {
+      await fetch(
+        `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=learn`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+    }
+    const resetCards = cards.map((c) => ({
+      ...c,
+      learn_status: 'unseen' as const,
+    }));
+    setCards(resetCards);
+    setShowOptionsModal(false);
+    startNextRound(resetCards, options);
+  }, [cards, deck.id, isLoggedIn, options, startNextRound]);
+
+  function openOptions() {
+    setDraftOptions(options);
+    setShowOptionsModal(true);
+  }
+
+  function saveOptions() {
+    const safeOpts: LearnOptions = {
+      ...draftOptions,
+      starredOnly: draftOptions.starredOnly && starredCount > 0,
+    };
+    setOptions(safeOpts);
+    setShowOptionsModal(false);
+    startNextRound(cards, safeOpts);
+  }
+
+  // Keyboard shortcuts: Checkpoint "Nhấn phím bất kỳ để tiếp tục", MC 1-4, Flashcard flip
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (showOptionsModal) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (phase === 'checkpoint') {
+        if (masteredCount < totalPoolCount) {
+          e.preventDefault();
+          startNextRound();
+        }
+        return;
+      }
+
+      if (answerFeedback) {
+        if (e.key === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          advanceQuestion();
+        }
+        return;
+      }
+
+      if (questionKind === 'flashcard' && e.code === 'Space') {
+        e.preventDefault();
+        setCardRevealed((r) => !r);
+      } else if (questionKind === 'multiple_choice') {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < mcChoices.length) {
+          e.preventDefault();
+          handleSelectMultipleChoice(mcChoices[idx]);
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    advanceQuestion,
+    answerFeedback,
+    handleSelectMultipleChoice,
+    masteredCount,
+    mcChoices,
+    phase,
+    questionKind,
+    showOptionsModal,
+    startNextRound,
+    totalPoolCount,
+  ]);
+
+  // Segmented round progress indicator (6 visual segments like Screenshot 2)
+  const totalSegments = Math.min(
+    6,
+    Math.max(1, Math.ceil(totalPoolCount / Math.max(1, options.roundSize)))
+  );
+  const progressFraction =
+    totalPoolCount > 0 ? masteredCount / totalPoolCount : 0;
+
+  const bgPage = darkStudyTheme
+    ? 'bg-[#0a092d] text-slate-100'
+    : 'bg-slate-50 text-slate-900';
+  const cardSurface = darkStudyTheme
+    ? 'bg-[#2e3856] text-white border-[#3f4b70]'
+    : 'bg-white text-slate-900 border-slate-200';
+  const controlBtn = darkStudyTheme
+    ? 'bg-[#282e48] text-slate-200 hover:bg-[#363e5e] border-[#3d466a]'
+    : 'bg-white text-slate-700 hover:bg-slate-100 border-slate-300';
+
+  const promptText = activeCard
+    ? answerLang === 'vi'
+      ? activeCard.term
+      : activeCard.definition
+    : '';
+  const revealAnswerText = activeCard
+    ? answerLang === 'vi'
+      ? activeCard.definition
+      : activeCard.term
+    : '';
+
+  const roundCardsForSummary = useMemo(() => {
+    const uniqueIds = Array.from(new Set(roundOutcomes.map((o) => o.cardId)));
+    return uniqueIds
+      .map((id) => ({
+        card: cardMap.get(id),
+        correct: roundOutcomes.find((o) => o.cardId === id)?.correct ?? false,
+      }))
+      .filter((x): x is { card: VocabCardWithProgress; correct: boolean } =>
+        Boolean(x.card)
+      );
+  }, [cardMap, roundOutcomes]);
+
+  return (
+    <div className={`flex min-h-dvh flex-col transition-colors ${bgPage}`}>
+      {/* Top Bar (Matching Screenshots 2 & 3) */}
+      <header
+        className={`sticky top-0 z-30 border-b px-4 py-3 sm:px-6 ${
+          darkStudyTheme
+            ? 'border-white/10 bg-[#0a092d]/95'
+            : 'border-slate-200 bg-white/95'
+        } backdrop-blur`}
+      >
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowModeMenu((o) => !o)}
+              aria-expanded={showModeMenu}
+              className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+                darkStudyTheme
+                  ? 'text-white hover:bg-white/10'
+                  : 'text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Brain className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+              <span>Học</span>
+              <ChevronDown className="h-4 w-4 opacity-70" aria-hidden="true" />
+            </button>
+
+            {showModeMenu && (
+              <div
+                className={`absolute left-0 mt-2 w-52 rounded-xl border p-1.5 shadow-lg ${
+                  darkStudyTheme
+                    ? 'border-white/15 bg-[#1b213b] text-white'
+                    : 'border-slate-200 bg-white text-slate-900'
+                }`}
+              >
+                <Link
+                  href={`/vocab/${deck.slug}/flashcards${
+                    options.starredOnly ? '?starred=1' : ''
+                  }`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <Layers className="h-4 w-4 text-teal-400" aria-hidden="true" />
+                  Thẻ ghi nhớ (Flashcards)
+                </Link>
+                <Link
+                  href={`/vocab/${deck.slug}`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  Danh sách thuật ngữ
+                </Link>
+              </div>
+            )}
+          </div>
+
+          <p className="hidden truncate text-sm font-bold opacity-85 sm:block">
+            {deck.title}
+            {options.starredOnly ? ' • Từ gắn sao' : ''}
+          </p>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkStudyTheme((d) => !d)}
+              aria-label="Đổi giao diện Sáng / Tối"
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              {darkStudyTheme ? (
+                <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4 text-slate-700" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={openOptions}
+              aria-label="Mở Tùy chọn Học"
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <Link
+              href={`/vocab/${deck.slug}`}
+              aria-label="Đóng chế độ Học"
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6 sm:px-6">
+        {phase === 'question' && activeCard ? (
+          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center">
+            {/* Segmented Progress Bar (Matching Screenshot 2) */}
+            <div className="mb-6 flex items-center gap-2">
+              <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-2 text-xs font-extrabold text-white">
+                {masteredCount}
+              </span>
+              <div className="grid flex-1 gap-1.5" style={{ gridTemplateColumns: `repeat(${totalSegments}, minmax(0, 1fr))` }}>
+                {Array.from({ length: totalSegments }).map((_, segIdx) => {
+                  const segStart = segIdx / totalSegments;
+                  const segEnd = (segIdx + 1) / totalSegments;
+                  const fillPct = Math.max(
+                    0,
+                    Math.min(
+                      100,
+                      ((progressFraction - segStart) / (segEnd - segStart)) * 100
+                    )
+                  );
+                  return (
+                    <div
+                      key={segIdx}
+                      className={`h-2.5 overflow-hidden rounded-full ${
+                        darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
+                      }`}
+                    >
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${fillPct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <span
+                className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
+                  darkStudyTheme
+                    ? 'bg-slate-700 text-slate-200'
+                    : 'bg-slate-200 text-slate-800'
+                }`}
+              >
+                {totalPoolCount}
+              </span>
+            </div>
+
+            {/* TYPE 1: Flashcard inside Learn (Exact Screenshot 2) */}
+            {questionKind === 'flashcard' && (
+              <div className="space-y-5">
+                <div
+                  className={`flex min-h-[300px] flex-col rounded-2xl border p-5 shadow-lg sm:min-h-[350px] sm:p-6 ${cardSurface}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                      Thẻ ghi nhớ • Vòng này ({stepIndex + 1}/{roundCardIds.length})
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleStar(activeCard)}
+                        aria-pressed={activeCard.is_starred}
+                        aria-label="Đánh dấu sao"
+                        className={`rounded-lg p-2 ${
+                          activeCard.is_starred ? 'text-amber-400' : 'opacity-65 hover:opacity-100'
+                        }`}
+                      >
+                        <Star
+                          className={`h-4 w-4 ${activeCard.is_starred ? 'fill-amber-400' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => speakVocabText(activeCard.term, 'en-US')}
+                        aria-label={`Phát âm ${activeCard.term}`}
+                        className="rounded-lg p-2 opacity-75 hover:opacity-100"
+                      >
+                        <Volume2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardRevealed((r) => !r)}
+                    className="flex flex-1 flex-col items-center justify-center py-6 text-center focus:outline-none"
+                  >
+                    <span className="text-3xl font-bold sm:text-4xl">
+                      {promptText}
+                    </span>
+                    {answerLang === 'vi' && activeCard.phonetic && (
+                      <span className="mt-1.5 font-mono text-sm opacity-70">
+                        {activeCard.phonetic}
+                      </span>
+                    )}
+
+                    {cardRevealed ? (
+                      <div className="mt-6 w-full max-w-lg border-t border-current/15 pt-5">
+                        <p className="text-xl font-bold text-emerald-400 sm:text-2xl">
+                          {revealAnswerText}
+                        </p>
+                        {activeCard.example && (
+                          <p className="mt-2 text-xs italic opacity-80 sm:text-sm">
+                            “{activeCard.example}”
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="mt-6 text-xs font-medium opacity-60">
+                        Nhấp vào thẻ hoặc nhấn Phím cách để xem đáp án
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {/* Exact Screenshot 2 Bottom Buttons: Không biết / Đã biết */}
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => recordAnswerOutcome(activeCard, false, true)}
+                    className={`inline-flex items-center gap-2 rounded-full border px-6 py-3 text-sm font-bold transition hover:border-amber-400 ${controlBtn}`}
+                  >
+                    <X className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                    <span>Không biết</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => recordAnswerOutcome(activeCard, true, true)}
+                    className={`inline-flex items-center gap-2 rounded-full border px-6 py-3 text-sm font-bold transition hover:border-emerald-400 ${controlBtn}`}
+                  >
+                    <Check className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+                    <span>Đã biết</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* TYPE 2: Multiple Choice (Trắc nghiệm) */}
+            {questionKind === 'multiple_choice' && (
+              <div className={`rounded-2xl border p-5 shadow-lg sm:p-7 ${cardSurface}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                    {answerLang === 'vi' ? 'Thuật ngữ' : 'Định nghĩa'} • Trắc nghiệm ({stepIndex + 1}/{roundCardIds.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleStar(activeCard)}
+                      aria-pressed={activeCard.is_starred}
+                      aria-label="Đánh dấu sao"
+                      className={`rounded-lg p-2 ${
+                        activeCard.is_starred ? 'text-amber-400' : 'opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      <Star
+                        className={`h-4 w-4 ${activeCard.is_starred ? 'fill-amber-400' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => speakVocabText(activeCard.term, 'en-US')}
+                      aria-label={`Phát âm ${activeCard.term}`}
+                      className="rounded-lg p-2 opacity-75 hover:opacity-100"
+                    >
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="my-6">
+                  <p className="text-2xl font-bold sm:text-3xl">{promptText}</p>
+                  {answerLang === 'vi' && activeCard.phonetic && (
+                    <p className="mt-1 font-mono text-sm opacity-75">
+                      {activeCard.phonetic}
+                    </p>
+                  )}
+                </div>
+
+                <p className="mb-3 text-xs font-bold uppercase tracking-wide opacity-75">
+                  Chọn đáp án đúng ({answerLang === 'vi' ? 'Tiếng Việt' : 'Tiếng Anh'})
+                </p>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {mcChoices.map((choice, idx) => {
+                    let stateClasses = darkStudyTheme
+                      ? 'border-white/15 bg-[#1e2640] hover:border-indigo-400 text-white'
+                      : 'border-slate-200 bg-slate-50 hover:border-teal-500 text-slate-900';
+
+                    if (answerFeedback) {
+                      if (choice.isCorrect) {
+                        stateClasses =
+                          'border-emerald-500 bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500';
+                        if (!darkStudyTheme) {
+                          stateClasses =
+                            'border-emerald-600 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-500';
+                        }
+                      } else if (selectedChoiceId === choice.cardId) {
+                        stateClasses = darkStudyTheme
+                          ? 'border-rose-500 bg-rose-500/20 text-rose-200'
+                          : 'border-rose-500 bg-rose-50 text-rose-950';
+                      } else {
+                        stateClasses = 'opacity-50 border-white/10';
+                      }
+                    }
+
+                    return (
+                      <button
+                        key={choice.cardId}
+                        type="button"
+                        disabled={Boolean(answerFeedback)}
+                        onClick={() => handleSelectMultipleChoice(choice)}
+                        className={`flex items-start gap-3 rounded-xl border p-4 text-left text-sm font-semibold transition ${stateClasses}`}
+                      >
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                            darkStudyTheme
+                              ? 'bg-white/10 text-slate-200'
+                              : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span className="leading-snug">{choice.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pt-2">
+                  {!answerFeedback ? (
+                    <button
+                      type="button"
+                      onClick={handleSkipDontKnow}
+                      className="text-xs font-bold opacity-75 hover:underline"
+                    >
+                      Bạn không biết?
+                    </button>
+                  ) : (
+                    <>
+                      <p
+                        className={`text-sm font-bold ${
+                          answerFeedback.correct
+                            ? 'text-emerald-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {answerFeedback.correct
+                          ? 'Chính xác! Rất tốt.'
+                          : `Chưa đúng — Đáp án: ${answerFeedback.expectedText}`}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={advanceQuestion}
+                        className="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+                      >
+                        Tiếp tục
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TYPE 3: Written (Tự luận) */}
+            {questionKind === 'written' && (
+              <div className={`rounded-2xl border p-5 shadow-lg sm:p-7 ${cardSurface}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                    Tự luận • Gõ đáp án ({stepIndex + 1}/{roundCardIds.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleStar(activeCard)}
+                      aria-pressed={activeCard.is_starred}
+                      aria-label="Đánh dấu sao"
+                      className={`rounded-lg p-2 ${
+                        activeCard.is_starred ? 'text-amber-400' : 'opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      <Star
+                        className={`h-4 w-4 ${activeCard.is_starred ? 'fill-amber-400' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => speakVocabText(activeCard.term, 'en-US')}
+                      aria-label={`Phát âm ${activeCard.term}`}
+                      className="rounded-lg p-2 opacity-75 hover:opacity-100"
+                    >
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="my-6">
+                  <p className="text-2xl font-bold sm:text-3xl">{promptText}</p>
+                  {answerLang === 'vi' && activeCard.phonetic && (
+                    <p className="mt-1 font-mono text-sm opacity-75">
+                      {activeCard.phonetic}
+                    </p>
+                  )}
+                </div>
+
+                <form onSubmit={handleWrittenSubmit} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="learn-written-input"
+                      className="block text-xs font-bold uppercase tracking-wide opacity-80"
+                    >
+                      Đáp án của bạn ({answerLang === 'vi' ? 'Tiếng Việt' : 'Tiếng Anh'})
+                    </label>
+                    <input
+                      id="learn-written-input"
+                      type="text"
+                      autoFocus
+                      disabled={Boolean(answerFeedback)}
+                      value={writtenInput}
+                      onChange={(e) => setWrittenInput(e.target.value)}
+                      placeholder={
+                        answerLang === 'vi'
+                          ? 'Nhập nghĩa tiếng Việt...'
+                          : 'Type the English term...'
+                      }
+                      className={`mt-2 block w-full rounded-xl border px-4 py-3 text-base font-medium ${
+                        darkStudyTheme
+                          ? 'border-white/20 bg-[#1a2038] text-white placeholder:text-slate-400'
+                          : 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400'
+                      }`}
+                    />
+                  </div>
+
+                  {!answerFeedback ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={handleSkipDontKnow}
+                        className="text-xs font-bold opacity-75 hover:underline"
+                      >
+                        Bạn không biết?
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={!writtenInput.trim()}
+                        className="rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        Trả lời
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      className={`rounded-xl border p-4 ${
+                        answerFeedback.correct
+                          ? 'border-emerald-500/50 bg-emerald-500/15'
+                          : 'border-rose-500/50 bg-rose-500/15'
+                      }`}
+                    >
+                      <p className="text-sm font-bold">
+                        {answerFeedback.correct
+                          ? 'Chính xác!'
+                          : 'Chưa khớp với đáp án chuẩn'}
+                      </p>
+                      <p className="mt-1 text-sm">
+                        Đáp án đúng:{' '}
+                        <strong className="text-emerald-400">
+                          {answerFeedback.expectedText}
+                        </strong>
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        {answerFeedback.canOverride ? (
+                          <button
+                            type="button"
+                            onClick={handleOverrideCorrect}
+                            className="text-xs font-bold underline opacity-90 hover:opacity-100"
+                          >
+                            Ghi đè: Tôi đã trả lời đúng
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        <button
+                          type="button"
+                          onClick={advanceQuestion}
+                          className="rounded-xl bg-indigo-600 px-5 py-2 text-sm font-bold text-white hover:bg-indigo-700"
+                        >
+                          Tiếp tục
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Round Checkpoint / Completion Screen (Matching Screenshot 3) */
+          <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between space-y-6 pb-8">
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-2xl font-extrabold sm:text-3xl">
+                  {masteredCount >= totalPoolCount && totalPoolCount > 0
+                    ? 'Xuất sắc! Bạn đã thuộc hết tất cả thuật ngữ!'
+                    : 'Bạn sẽ làm được, tiếp tục cố gắng nhé!'}
+                </h1>
+
+                <div className="mt-4">
+                  <p className="text-xs font-bold sm:text-sm">
+                    Tiến trình tổng thể:{' '}
+                    <span className="text-emerald-400">{overallPercent}%</span>
+                  </p>
+
+                  <div className="mt-2 flex items-center gap-3">
+                    <div
+                      className={`relative h-3 flex-1 overflow-hidden rounded-full ${
+                        darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
+                      }`}
+                    >
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{ width: `${overallPercent}%` }}
+                      />
+                    </div>
+                    <span
+                      className={`inline-flex h-7 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
+                        darkStudyTheme
+                          ? 'bg-slate-700 text-white'
+                          : 'bg-slate-200 text-slate-900'
+                      }`}
+                    >
+                      {totalPoolCount}
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 flex items-center justify-between text-xs font-bold">
+                    <span className="text-emerald-400">
+                      Đúng ({masteredCount})
+                    </span>
+                    <span className="opacity-70">Tổng số câu hỏi</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Terms studied in this round */}
+              {roundCardsForSummary.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-sm font-bold opacity-85">
+                    Thuật ngữ đã học trong vòng này
+                  </h2>
+                  <div className="space-y-2.5">
+                    {roundCardsForSummary.map(({ card, correct }) => (
+                      <div
+                        key={card.id}
+                        className={`flex flex-col justify-between gap-2 rounded-xl border p-4 sm:flex-row sm:items-center ${
+                          darkStudyTheme
+                            ? 'border-white/10 bg-[#1a2038]'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="grid flex-1 gap-2 sm:grid-cols-12 sm:items-center">
+                          <div className="flex items-center gap-2 sm:col-span-4 sm:border-r sm:border-current/15 sm:pr-4">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                correct ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="font-bold">{card.term}</span>
+                          </div>
+                          <div className="text-sm opacity-90 sm:col-span-8">
+                            {card.definition}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleStar(card)}
+                            aria-pressed={card.is_starred}
+                            aria-label={`Gắn sao ${card.term}`}
+                            className={`rounded-lg p-2 ${
+                              card.is_starred
+                                ? 'text-amber-400'
+                                : 'opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            <Star
+                              className={`h-4 w-4 ${
+                                card.is_starred ? 'fill-amber-400' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => speakVocabText(card.term, 'en-US')}
+                            aria-label={`Nghe phát âm ${card.term}`}
+                            className="rounded-lg p-2 opacity-75 hover:opacity-100"
+                          >
+                            <Volume2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+
+            {/* Bottom Continue Bar (Matching Screenshot 3) */}
+            <div
+              className={`flex flex-col items-center justify-between gap-3 rounded-2xl border p-4 sm:flex-row ${
+                darkStudyTheme
+                  ? 'border-white/10 bg-[#151a33]'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
+              <span className="text-xs font-semibold opacity-75 sm:text-sm">
+                {masteredCount < totalPoolCount
+                  ? 'Nhấn phím bất kỳ để tiếp tục vòng học mới'
+                  : 'Bạn đã hoàn thành 100% bộ thuật ngữ đang chọn!'}
+              </span>
+
+              {masteredCount < totalPoolCount ? (
+                <button
+                  type="button"
+                  onClick={() => startNextRound()}
+                  className="w-full rounded-full bg-indigo-600 px-8 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 sm:w-auto"
+                >
+                  Tiếp tục
+                </button>
+              ) : (
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => void handleRestartLearn()}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-full bg-indigo-600 px-6 py-3 text-sm font-bold text-white hover:bg-indigo-700 sm:flex-none"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    Học lại từ đầu
+                  </button>
+                  <Link
+                    href={`/vocab/${deck.slug}`}
+                    className={`inline-flex items-center justify-center rounded-full border px-5 py-3 text-sm font-bold ${controlBtn}`}
+                  >
+                    Về bộ từ
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modal "Tùy chọn" (Faithfully Matching Screenshot 4) */}
+      {showOptionsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="learn-options-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+        >
+          <div
+            className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl ${
+              darkStudyTheme
+                ? 'border-white/15 bg-[#1b213b] text-white'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <h2 id="learn-options-title" className="text-2xl font-extrabold">
+              Tùy chọn
+            </h2>
+
+            {/* Top 3 Pill Toggles */}
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftOptions((o) => ({ ...o, shuffle: !o.shuffle }))
+                }
+                aria-pressed={draftOptions.shuffle}
+                className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border px-2 py-3 text-center text-xs font-bold transition ${
+                  draftOptions.shuffle
+                    ? 'border-indigo-400 bg-indigo-600/35 text-indigo-100'
+                    : controlBtn
+                }`}
+              >
+                <Shuffle className="h-4 w-4" aria-hidden="true" />
+                <span>Trộn thẻ</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={starredCount === 0}
+                onClick={() =>
+                  setDraftOptions((o) => ({
+                    ...o,
+                    starredOnly: !o.starredOnly,
+                  }))
+                }
+                aria-pressed={draftOptions.starredOnly}
+                className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border px-2 py-3 text-center text-xs font-bold transition disabled:opacity-40 ${
+                  draftOptions.starredOnly
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                    : controlBtn
+                }`}
+              >
+                <Star className="h-4 w-4" aria-hidden="true" />
+                <span>Học thuật ngữ gắn sao ({starredCount})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftOptions((o) => ({
+                    ...o,
+                    soundEffects: !o.soundEffects,
+                  }))
+                }
+                aria-pressed={draftOptions.soundEffects}
+                className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border px-2 py-3 text-center text-xs font-bold transition ${
+                  draftOptions.soundEffects
+                    ? 'border-indigo-400 bg-indigo-600/35 text-indigo-100'
+                    : controlBtn
+                }`}
+              >
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+                <span>Hiệu ứng âm thanh</span>
+              </button>
+            </div>
+
+            {/* Section: Loại câu hỏi */}
+            <div
+              className={`mt-5 space-y-3 rounded-2xl border p-4 ${
+                darkStudyTheme
+                  ? 'border-white/10 bg-[#262f4d]'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
+                Loại câu hỏi
+              </h3>
+
+              {(
+                [
+                  ['multipleChoice', 'Trắc nghiệm', ListChecks],
+                  ['written', 'Tự luận', PenLine],
+                  ['flashcard', 'Thẻ ghi nhớ', Layers],
+                ] as const
+              ).map(([key, label, Icon]) => {
+                const checked = draftOptions.questionTypes[key];
+                const activeCount = Object.values(
+                  draftOptions.questionTypes
+                ).filter(Boolean).length;
+
+                return (
+                  <label
+                    key={key}
+                    htmlFor={`opt-qt-${key}`}
+                    className="flex cursor-pointer items-center justify-between py-1 text-sm font-semibold"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 opacity-80" aria-hidden="true" />
+                      {label}
+                    </span>
+                    <input
+                      id={`opt-qt-${key}`}
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        if (checked && activeCount <= 1) return;
+                        setDraftOptions((o) => ({
+                          ...o,
+                          questionTypes: {
+                            ...o.questionTypes,
+                            [key]: !checked,
+                          },
+                        }));
+                      }}
+                      className="h-4 w-4 accent-indigo-500"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+
+            {/* Section: Trả lời bằng */}
+            <div
+              className={`mt-4 space-y-3 rounded-2xl border p-4 ${
+                darkStudyTheme
+                  ? 'border-white/10 bg-[#262f4d]'
+                  : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <h3 className="text-xs font-bold uppercase tracking-wide opacity-80">
+                Trả lời bằng
+              </h3>
+
+              {(
+                [
+                  ['english', 'Tiếng Anh'],
+                  ['vietnamese', 'Tiếng Việt'],
+                ] as const
+              ).map(([key, label]) => {
+                const checked = draftOptions.answerWith[key];
+                const bothOn =
+                  draftOptions.answerWith.english &&
+                  draftOptions.answerWith.vietnamese;
+                return (
+                  <label
+                    key={key}
+                    htmlFor={`opt-lang-${key}`}
+                    className="flex cursor-pointer items-center justify-between py-1 text-sm font-semibold"
+                  >
+                    <span>{label}</span>
+                    <input
+                      id={`opt-lang-${key}`}
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        if (checked && !bothOn) return;
+                        setDraftOptions((o) => ({
+                          ...o,
+                          answerWith: {
+                            ...o.answerWith,
+                            [key]: !checked,
+                          },
+                        }));
+                      }}
+                      className="h-4 w-4 accent-indigo-500"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+
+            {/* Footer: Khởi động lại Học / Hủy / Lưu */}
+            <div className="mt-6 flex items-center justify-between gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => void handleRestartLearn()}
+                className="text-xs font-bold text-rose-400 hover:underline sm:text-sm"
+              >
+                Khởi động lại Học
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOptionsModal(false)}
+                  className={`rounded-xl border px-4 py-2 text-xs font-bold sm:text-sm ${controlBtn}`}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={saveOptions}
+                  className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700 sm:text-sm"
+                >
+                  Lưu
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

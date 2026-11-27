@@ -1,0 +1,886 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Brain,
+  Check,
+  ChevronDown,
+  Layers,
+  Lightbulb,
+  Moon,
+  RotateCcw,
+  Settings,
+  Shuffle,
+  Star,
+  Sun,
+  Undo2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
+import { buildCardHint, shuffleArray } from '@/lib/vocab-utils';
+import type { VocabCardWithProgress, VocabDeck } from '@/lib/vocab-types';
+
+interface FlashcardsClientProps {
+  deck: VocabDeck;
+  initialCards: VocabCardWithProgress[];
+  initialStarredOnly: boolean;
+  isLoggedIn: boolean;
+}
+
+interface HistoryEntry {
+  cardId: string;
+  prevIndex: number;
+  prevResult?: 'learning' | 'known';
+  appliedResult: 'learning' | 'known';
+}
+
+export function FlashcardsClient({
+  deck,
+  initialCards,
+  initialStarredOnly,
+  isLoggedIn,
+}: FlashcardsClientProps) {
+  const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
+  const [trackProgress, setTrackProgress] = useState(true);
+  const [starredOnly, setStarredOnly] = useState(
+    initialStarredOnly && initialCards.some((c) => c.is_starred)
+  );
+  const [shuffled, setShuffled] = useState(false);
+  const [soundEffects, setSoundEffects] = useState(true);
+  const [frontLang, setFrontLang] = useState<'en' | 'vi'>('en');
+  const [darkStudyTheme, setDarkStudyTheme] = useState(true);
+
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    const base =
+      initialStarredOnly && initialCards.some((c) => c.is_starred)
+        ? initialCards.filter((c) => c.is_starred)
+        : initialCards;
+    return base.map((c) => c.id);
+  });
+
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [isFlipped, setIsFlipped] = useState(false);
+  const [showHint, setShowHint] = useState(false);
+  const [sessionResults, setSessionResults] = useState<
+    Record<string, 'learning' | 'known'>
+  >({});
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [showModeMenu, setShowModeMenu] = useState(false);
+  const [showOptionsModal, setShowOptionsModal] = useState(false);
+
+  const cardMap = useMemo(
+    () => new Map(cards.map((c) => [c.id, c])),
+    [cards]
+  );
+
+  const queueCards = useMemo(
+    () =>
+      queueIds
+        .map((id) => cardMap.get(id))
+        .filter((c): c is VocabCardWithProgress => Boolean(c)),
+    [queueIds, cardMap]
+  );
+
+  const isCompleted = queueCards.length > 0 && currentIndex >= queueCards.length;
+  const activeCard = !isCompleted ? queueCards[currentIndex] : null;
+
+  const starredCount = useMemo(
+    () => cards.filter((c) => c.is_starred).length,
+    [cards]
+  );
+
+  const learningCount = useMemo(
+    () =>
+      queueIds.filter((id) => sessionResults[id] === 'learning').length,
+    [queueIds, sessionResults]
+  );
+
+  const knownCount = useMemo(
+    () => queueIds.filter((id) => sessionResults[id] === 'known').length,
+    [queueIds, sessionResults]
+  );
+
+  const rebuildQueue = useCallback(
+    (opts: {
+      nextStarredOnly?: boolean;
+      nextShuffled?: boolean;
+      onlyCardIds?: string[];
+      resetResults?: boolean;
+    }) => {
+      const useStarred = opts.nextStarredOnly ?? starredOnly;
+      const useShuffle = opts.nextShuffled ?? shuffled;
+      let pool = opts.onlyCardIds
+        ? cards.filter((c) => opts.onlyCardIds!.includes(c.id))
+        : useStarred
+        ? cards.filter((c) => c.is_starred)
+        : cards;
+
+      if (pool.length === 0 && useStarred) {
+        pool = cards;
+        setStarredOnly(false);
+      }
+
+      const ids = (useShuffle ? shuffleArray(pool) : pool).map((c) => c.id);
+      setQueueIds(ids);
+      setCurrentIndex(0);
+      setIsFlipped(false);
+      setShowHint(false);
+      setHistory([]);
+      if (opts.resetResults !== false) {
+        setSessionResults({});
+      }
+    },
+    [cards, shuffled, starredOnly]
+  );
+
+  const persistProgress = useCallback(
+    (cardId: string, patch: Record<string, unknown>) => {
+      if (!isLoggedIn) return;
+      void fetch('/api/vocab/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardId,
+          deckId: deck.id,
+          ...patch,
+        }),
+      }).catch(() => {});
+    },
+    [deck.id, isLoggedIn]
+  );
+
+  const toggleStar = useCallback(
+    (card: VocabCardWithProgress) => {
+      const nextStar = !card.is_starred;
+      setCards((prev) =>
+        prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
+      );
+      persistProgress(card.id, { is_starred: nextStar });
+    },
+    [persistProgress]
+  );
+
+  const handleMarkCard = useCallback(
+    (status: 'learning' | 'known') => {
+      if (!activeCard) return;
+      playVocabSound(status === 'known' ? 'correct' : 'wrong', soundEffects);
+
+      setHistory((prev) => [
+        ...prev,
+        {
+          cardId: activeCard.id,
+          prevIndex: currentIndex,
+          prevResult: sessionResults[activeCard.id],
+          appliedResult: status,
+        },
+      ]);
+
+      setSessionResults((prev) => ({ ...prev, [activeCard.id]: status }));
+      setCards((prev) =>
+        prev.map((c) =>
+          c.id === activeCard.id ? { ...c, flashcard_status: status } : c
+        )
+      );
+      persistProgress(activeCard.id, { flashcard_status: status });
+
+      setIsFlipped(false);
+      setShowHint(false);
+      setCurrentIndex((idx) => idx + 1);
+    },
+    [activeCard, currentIndex, persistProgress, sessionResults, soundEffects]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (history.length === 0) return;
+    const last = history[history.length - 1];
+    setHistory((prev) => prev.slice(0, -1));
+    setSessionResults((prev) => {
+      const next = { ...prev };
+      if (last.prevResult) {
+        next[last.cardId] = last.prevResult;
+      } else {
+        delete next[last.cardId];
+      }
+      return next;
+    });
+    setCurrentIndex(last.prevIndex);
+    setIsFlipped(false);
+    setShowHint(false);
+  }, [history]);
+
+  const handlePrevNext = useCallback(
+    (delta: -1 | 1) => {
+      setIsFlipped(false);
+      setShowHint(false);
+      setCurrentIndex((idx) =>
+        Math.max(0, Math.min(queueCards.length - 1, idx + delta))
+      );
+    },
+    [queueCards.length]
+  );
+
+  const handleToggleShuffle = useCallback(() => {
+    const nextShuffled = !shuffled;
+    setShuffled(nextShuffled);
+    rebuildQueue({ nextShuffled, resetResults: false });
+  }, [rebuildQueue, shuffled]);
+
+  const handleResetAll = useCallback(async () => {
+    if (isLoggedIn) {
+      await fetch(
+        `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=flashcards`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+    }
+    setCards((prev) => prev.map((c) => ({ ...c, flashcard_status: 'unseen' })));
+    rebuildQueue({ resetResults: true });
+    setShowOptionsModal(false);
+  }, [deck.id, isLoggedIn, rebuildQueue]);
+
+  // Keyboard shortcuts (Space to flip, ArrowLeft/1 for Đang học, ArrowRight/2 for Đã biết)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (showOptionsModal) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (activeCard) setIsFlipped((f) => !f);
+      } else if (e.key === 'ArrowLeft' || e.key === '1') {
+        e.preventDefault();
+        if (trackProgress) {
+          handleMarkCard('learning');
+        } else {
+          handlePrevNext(-1);
+        }
+      } else if (e.key === 'ArrowRight' || e.key === '2') {
+        e.preventDefault();
+        if (trackProgress) {
+          handleMarkCard('known');
+        } else {
+          handlePrevNext(1);
+        }
+      } else if ((e.key === 'z' || e.key === 'Z') && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        handleUndo();
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeCard,
+    handleMarkCard,
+    handlePrevNext,
+    handleUndo,
+    showOptionsModal,
+    trackProgress,
+  ]);
+
+  // Visual theme tokens (Quizlet Navy Dark OR IELTS Practice Crisp Light)
+  const bgPage = darkStudyTheme
+    ? 'bg-[#0a092d] text-slate-100'
+    : 'bg-slate-50 text-slate-900';
+  const cardSurface = darkStudyTheme
+    ? 'bg-[#2e3856] text-white border-[#3f4b70]'
+    : 'bg-white text-slate-900 border-slate-200';
+  const controlBtn = darkStudyTheme
+    ? 'bg-[#282e48] text-slate-200 hover:bg-[#363e5e] border-[#3d466a]'
+    : 'bg-white text-slate-700 hover:bg-slate-100 border-slate-300';
+
+  const frontText = activeCard
+    ? frontLang === 'en'
+      ? activeCard.term
+      : activeCard.definition
+    : '';
+  const backText = activeCard
+    ? frontLang === 'en'
+      ? activeCard.definition
+      : activeCard.term
+    : '';
+
+  return (
+    <div className={`flex min-h-dvh flex-col transition-colors ${bgPage}`}>
+      {/* Top Study Navigation Bar (Matching Quizlet Screenshot 1) */}
+      <header
+        className={`sticky top-0 z-30 border-b px-4 py-3 sm:px-6 ${
+          darkStudyTheme
+            ? 'border-white/10 bg-[#0a092d]/95'
+            : 'border-slate-200 bg-white/95'
+        } backdrop-blur`}
+      >
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          {/* Left Mode Switcher Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowModeMenu((o) => !o)}
+              aria-expanded={showModeMenu}
+              className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+                darkStudyTheme
+                  ? 'text-white hover:bg-white/10'
+                  : 'text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Layers className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+              <span>Thẻ ghi nhớ</span>
+              <ChevronDown className="h-4 w-4 opacity-70" aria-hidden="true" />
+            </button>
+
+            {showModeMenu && (
+              <div
+                className={`absolute left-0 mt-2 w-52 rounded-xl border p-1.5 shadow-lg ${
+                  darkStudyTheme
+                    ? 'border-white/15 bg-[#1b213b] text-white'
+                    : 'border-slate-200 bg-white text-slate-900'
+                }`}
+              >
+                <Link
+                  href={`/vocab/${deck.slug}/learn${starredOnly ? '?starred=1' : ''}`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <Brain className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                  Chế độ Học (Learn)
+                </Link>
+                <Link
+                  href={`/vocab/${deck.slug}`}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  Danh sách thuật ngữ
+                </Link>
+              </div>
+            )}
+          </div>
+
+          {/* Center Counter & Title */}
+          <div className="hidden min-w-0 flex-1 text-center sm:block">
+            <p className="text-xs font-bold tracking-wide opacity-80">
+              {queueCards.length === 0
+                ? '0 / 0'
+                : `${Math.min(currentIndex + 1, queueCards.length)} / ${queueCards.length}`}
+            </p>
+            <p className="truncate text-sm font-bold">
+              {deck.title}
+              {starredOnly ? ' — Từ đã gắn sao' : ''}
+            </p>
+          </div>
+
+          {/* Right Quick Actions */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Link
+              href={`/vocab/${deck.slug}/learn${starredOnly ? '?starred=1' : ''}`}
+              className={`hidden items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition md:inline-flex ${controlBtn}`}
+            >
+              <Brain className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+              Biến thuật ngữ thành câu hỏi
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => setDarkStudyTheme((d) => !d)}
+              aria-label={
+                darkStudyTheme
+                  ? 'Chuyển sang giao diện nền sáng'
+                  : 'Chuyển sang giao diện tối kiểu Quizlet'
+              }
+              title={darkStudyTheme ? 'Nền sáng' : 'Nền tối kiểu Quizlet'}
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              {darkStudyTheme ? (
+                <Sun className="h-4 w-4 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4 text-slate-700" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowOptionsModal(true)}
+              aria-label="Mở tùy chọn Thẻ ghi nhớ"
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              <Settings className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <Link
+              href={`/vocab/${deck.slug}`}
+              aria-label="Đóng và quay về bộ từ"
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Flashcard Stage */}
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-6 sm:px-6">
+        {/* Mobile Title & Progress */}
+        <div className="mb-3 text-center sm:hidden">
+          <p className="text-xs font-bold opacity-80">
+            {Math.min(currentIndex + 1, queueCards.length)} / {queueCards.length}
+            {starredOnly ? ' • Từ gắn sao' : ''}
+          </p>
+          <p className="truncate text-sm font-bold">{deck.title}</p>
+        </div>
+
+        {!isCompleted && activeCard ? (
+          <>
+            {/* Đang học / Đã biết Counters above card */}
+            {trackProgress && (
+              <div className="mb-3 flex items-center justify-between text-xs font-bold sm:text-sm">
+                <div className="flex items-center gap-2 text-amber-500">
+                  <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-amber-500/60 bg-amber-500/15 px-2 py-0.5 text-xs">
+                    {learningCount}
+                  </span>
+                  <span>Đang học</span>
+                </div>
+                <div className="flex items-center gap-2 text-emerald-500">
+                  <span>Đã biết</span>
+                  <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-emerald-500/60 bg-emerald-500/15 px-2 py-0.5 text-xs">
+                    {knownCount}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Main Interactive Flashcard */}
+            <div
+              className={`relative flex min-h-[340px] flex-col overflow-hidden rounded-2xl border shadow-lg transition sm:min-h-[410px] ${cardSurface}`}
+            >
+              {/* Card Top Action Strip */}
+              <div className="flex items-center justify-between px-5 pt-4">
+                <div>
+                  {!isFlipped ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowHint((h) => !h);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        darkStudyTheme
+                          ? 'text-slate-200 hover:bg-white/10'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Lightbulb className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                      <span>
+                        {showHint
+                          ? `Gợi ý: ${buildCardHint(backText)}`
+                          : 'Hiển thị gợi ý'}
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="text-xs font-bold uppercase tracking-wider text-teal-400">
+                      {frontLang === 'en' ? 'Định nghĩa' : 'Thuật ngữ Tiếng Anh'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleStar(activeCard);
+                    }}
+                    aria-pressed={activeCard.is_starred}
+                    aria-label={
+                      activeCard.is_starred
+                        ? 'Bỏ đánh dấu sao thuật ngữ này'
+                        : 'Đánh dấu sao thuật ngữ này'
+                    }
+                    className={`rounded-lg p-2 transition ${
+                      activeCard.is_starred
+                        ? 'text-amber-400'
+                        : darkStudyTheme
+                        ? 'text-slate-300 hover:bg-white/10'
+                        : 'text-slate-400 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Star
+                      className={`h-5 w-5 ${
+                        activeCard.is_starred ? 'fill-amber-400' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      speakVocabText(activeCard.term, 'en-US');
+                    }}
+                    aria-label={`Nghe phát âm ${activeCard.term}`}
+                    className={`rounded-lg p-2 transition ${
+                      darkStudyTheme
+                        ? 'text-slate-200 hover:bg-white/10'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Volume2 className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Card Center Clickable Flip Area */}
+              <button
+                type="button"
+                onClick={() => setIsFlipped((f) => !f)}
+                aria-label="Lật thẻ ghi nhớ"
+                className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
+              >
+                {!isFlipped ? (
+                  <>
+                    <span className="text-3xl font-bold tracking-tight sm:text-4xl">
+                      {frontText}
+                    </span>
+                    {frontLang === 'en' && activeCard.phonetic && (
+                      <span className="mt-2 font-mono text-sm opacity-75">
+                        {activeCard.phonetic}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="text-2xl font-bold leading-snug sm:text-3xl">
+                      {backText}
+                    </span>
+                    {activeCard.example && (
+                      <p className="mt-4 max-w-xl text-sm italic leading-relaxed opacity-85">
+                        “{activeCard.example}”
+                      </p>
+                    )}
+                  </>
+                )}
+              </button>
+
+              {/* Bottom Shortcut Tip Bar (Matching Quizlet Screenshot 1) */}
+              <div
+                className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
+                  darkStudyTheme
+                    ? 'bg-indigo-300/85 text-slate-950'
+                    : 'border-t border-slate-100 bg-teal-50 text-teal-950'
+                }`}
+              >
+                <span>Phím tắt:</span>
+                <span>Nhấn</span>
+                <kbd className="rounded border border-slate-400 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                  Phím cách
+                </kbd>
+                <span>hoặc nhấp vào thẻ để lật</span>
+              </div>
+            </div>
+
+            {/* Bottom Controls Bar */}
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              {/* Left: Theo dõi tiến độ switch */}
+              <label
+                htmlFor="track-progress-switch"
+                className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-bold sm:text-sm"
+              >
+                <span
+                  className={
+                    darkStudyTheme ? 'text-indigo-200' : 'text-slate-700'
+                  }
+                >
+                  Theo dõi tiến độ
+                </span>
+                <input
+                  id="track-progress-switch"
+                  type="checkbox"
+                  checked={trackProgress}
+                  onChange={(e) => setTrackProgress(e.target.checked)}
+                  className="h-4 w-4 accent-indigo-500"
+                />
+              </label>
+
+              {/* Center: X / Check OR Prev / Next */}
+              <div className="flex items-center gap-3">
+                {trackProgress ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkCard('learning')}
+                      aria-label="Đánh dấu Đang học"
+                      title="Đang học (Phím ← hoặc 1)"
+                      className={`inline-flex h-12 w-16 items-center justify-center rounded-full border text-amber-500 transition hover:border-amber-500 ${controlBtn}`}
+                    >
+                      <X className="h-6 w-6" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkCard('known')}
+                      aria-label="Đánh dấu Đã biết"
+                      title="Đã biết (Phím → hoặc 2)"
+                      className={`inline-flex h-12 w-16 items-center justify-center rounded-full border text-emerald-500 transition hover:border-emerald-500 ${controlBtn}`}
+                    >
+                      <Check className="h-6 w-6" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handlePrevNext(-1)}
+                      disabled={currentIndex === 0}
+                      aria-label="Thẻ trước"
+                      className={`inline-flex h-12 w-16 items-center justify-center rounded-full border transition disabled:opacity-40 ${controlBtn}`}
+                    >
+                      <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePrevNext(1)}
+                      disabled={currentIndex >= queueCards.length - 1}
+                      aria-label="Thẻ tiếp theo"
+                      className={`inline-flex h-12 w-16 items-center justify-center rounded-full border transition disabled:opacity-40 ${controlBtn}`}
+                    >
+                      <ArrowRight className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Right: Undo & Shuffle */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={history.length === 0}
+                  aria-label="Hoàn tác thẻ vừa đánh dấu"
+                  title="Hoàn tác"
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition disabled:opacity-35 ${controlBtn}`}
+                >
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleShuffle}
+                  aria-pressed={shuffled}
+                  aria-label="Trộn thẻ"
+                  title="Trộn thẻ"
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-full border transition ${
+                    shuffled
+                      ? 'border-indigo-400 bg-indigo-600 text-white'
+                      : controlBtn
+                  }`}
+                >
+                  <Shuffle className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* End of Flashcard Round Summary */
+          <section
+            className={`rounded-2xl border p-6 text-center shadow-lg sm:p-8 ${cardSurface}`}
+          >
+            <h1 className="text-2xl font-extrabold">
+              {learningCount === 0
+                ? 'Tuyệt vời! Bạn đã nắm vững tất cả thẻ trong lượt này!'
+                : 'Hoàn thành lượt lật thẻ! Tiếp tục ôn nhóm từ Đang học nhé!'}
+            </h1>
+
+            <div className="mx-auto mt-6 grid max-w-md grid-cols-2 gap-4">
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 p-4">
+                <p className="text-xs font-bold uppercase text-emerald-400">
+                  Đã biết
+                </p>
+                <p className="mt-1 text-3xl font-extrabold">{knownCount}</p>
+              </div>
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/15 p-4">
+                <p className="text-xs font-bold uppercase text-amber-400">
+                  Đang học
+                </p>
+                <p className="mt-1 text-3xl font-extrabold">{learningCount}</p>
+              </div>
+            </div>
+
+            <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+              {learningCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const missedIds = queueIds.filter(
+                      (id) => sessionResults[id] === 'learning'
+                    );
+                    rebuildQueue({ onlyCardIds: missedIds, resetResults: true });
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white hover:bg-indigo-700"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  Ôn lại {learningCount} từ Đang học
+                </button>
+              )}
+
+              <Link
+                href={`/vocab/${deck.slug}/learn${starredOnly ? '?starred=1' : ''}`}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 px-5 py-3 text-sm font-bold text-white hover:bg-teal-700"
+              >
+                <Brain className="h-4 w-4" aria-hidden="true" />
+                Chuyển sang chế độ Học
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => rebuildQueue({ resetResults: true })}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-bold ${controlBtn}`}
+              >
+                Lật lại toàn bộ
+              </button>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Flashcards Options Modal */}
+      {showOptionsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="flashcard-opt-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl ${
+              darkStudyTheme
+                ? 'border-white/15 bg-[#1b213b] text-white'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="flashcard-opt-title" className="text-xl font-bold">
+                Tùy chọn Thẻ ghi nhớ
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowOptionsModal(false)}
+                aria-label="Đóng tùy chọn"
+                className="rounded-lg p-1.5 opacity-75 hover:opacity-100"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !shuffled;
+                  setShuffled(next);
+                  rebuildQueue({ nextShuffled: next, resetResults: false });
+                }}
+                className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition ${
+                  shuffled
+                    ? 'border-indigo-400 bg-indigo-600/30 text-indigo-200'
+                    : controlBtn
+                }`}
+              >
+                <Shuffle className="h-4 w-4" aria-hidden="true" />
+                <span>Trộn thẻ</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={starredCount === 0}
+                onClick={() => {
+                  const next = !starredOnly;
+                  setStarredOnly(next);
+                  rebuildQueue({ nextStarredOnly: next, resetResults: true });
+                }}
+                className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition disabled:opacity-40 ${
+                  starredOnly
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                    : controlBtn
+                }`}
+              >
+                <Star className="h-4 w-4" aria-hidden="true" />
+                <span>Gắn sao ({starredCount})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSoundEffects((s) => !s)}
+                className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition ${
+                  soundEffects
+                    ? 'border-indigo-400 bg-indigo-600/30 text-indigo-200'
+                    : controlBtn
+                }`}
+              >
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+                <span>Âm thanh</span>
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-2">
+              <p className="text-xs font-bold uppercase opacity-75">
+                Mặt trước hiển thị
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrontLang('en');
+                    setIsFlipped(false);
+                  }}
+                  className={`rounded-xl border py-2.5 text-xs font-bold ${
+                    frontLang === 'en'
+                      ? 'border-indigo-400 bg-indigo-600 text-white'
+                      : controlBtn
+                  }`}
+                >
+                  Tiếng Anh (Thuật ngữ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrontLang('vi');
+                    setIsFlipped(false);
+                  }}
+                  className={`rounded-xl border py-2.5 text-xs font-bold ${
+                    frontLang === 'vi'
+                      ? 'border-indigo-400 bg-indigo-600 text-white'
+                      : controlBtn
+                  }`}
+                >
+                  Tiếng Việt (Định nghĩa)
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4">
+              <button
+                type="button"
+                onClick={() => void handleResetAll()}
+                className="text-xs font-bold text-rose-400 hover:underline"
+              >
+                Khởi động lại Thẻ ghi nhớ
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOptionsModal(false)}
+                className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Xong
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

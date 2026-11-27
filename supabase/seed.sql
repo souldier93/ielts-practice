@@ -1,6 +1,6 @@
 -- ============================================================================
--- IELTS Practice - Sample Academic Exercises Seed Data (4 Skills)
--- Generated from src/lib/sample-exercises.ts
+-- IELTS Practice - Sample Academic Exercises & Vocabulary Seed Data
+-- Generated from src/lib/sample-exercises.ts & src/lib/vocab-sample.ts
 -- ============================================================================
 
 INSERT INTO public.exercises (id, slug, skill, title, subtitle, description, duration_minutes, difficulty, is_sample, order_index, content)
@@ -120,3 +120,257 @@ ON CONFLICT (id) DO UPDATE SET
   is_sample = EXCLUDED.is_sample,
   order_index = EXCLUDED.order_index,
   content = EXCLUDED.content;
+
+-- Built-in IELTS Academic Vocabulary Decks
+INSERT INTO public.vocab_decks (id, user_id, slug, title, description, source_lang, target_lang, is_system)
+VALUES
+  (
+    '55555555-5555-4555-8555-555555555501',
+    NULL,
+    'ielts-intermediate-unit-6-10',
+    'IELTS Intermediate — Unit 6–10 (Anh-Việt)',
+    'Bộ từ vựng IELTS Academic cốt lõi thường gặp trong Reading, Listening và Writing Task 2, có phiên âm và câu ví dụ học thuật.',
+    'en',
+    'vi',
+    true
+  ),
+  (
+    '55555555-5555-4555-8555-555555555502',
+    NULL,
+    'ielts-writing-high-band-vocab',
+    'IELTS Writing Academic — Từ vựng mô tả số liệu & lập luận',
+    'Tuyển tập động từ, trạng từ và cụm từ học thuật chuyên dùng cho Writing Task 1 (biểu đồ) và Task 2 (nghị luận).',
+    'en',
+    'vi',
+    true
+  )
+ON CONFLICT (id) DO UPDATE SET
+  slug = EXCLUDED.slug,
+  title = EXCLUDED.title,
+  description = EXCLUDED.description;
+
+-- Built-in IELTS Academic Vocabulary Cards
+INSERT INTO public.vocab_cards (id, deck_id, term, definition, phonetic, example, order_index)
+VALUES
+  (
+    '66666666-6666-4666-8666-666666666101',
+    '55555555-5555-4555-8555-555555555501',
+    'imperative',
+    'cấp bách; bắt buộc; thiết yếu',
+    '/ɪmˈper.ə.tɪv/',
+    'It is imperative that governments invest in clean energy infrastructure.',
+    1
+  ),
+  (
+    '66666666-6666-4666-8666-666666666102',
+    '55555555-5555-4555-8555-555555555501',
+    'cease',
+    'chấm dứt, ngừng',
+    '/siːs/',
+    'The factory had to cease operations due to strict environmental regulations.',
+    2
+  ),
+  (
+    '66666666-6666-4666-8666-666666666103',
+    '55555555-5555-4555-8555-555555555501',
+    'incident',
+    'sự việc; sự cố',
+    '/ˈɪn.sɪ.dənt/',
+    'The transport authority launched an inquiry following the railway incident.',
+    3
+  ),
+  (
+    '66666666-6666-4666-8666-666666666104',
+    '55555555-5555-4555-8555-555555555501',
+    'revision',
+    'sự sửa đổi; bản sửa đổi; sự ôn tập',
+    '/rɪˈvɪʒ.ən/',
+    'The manuscript underwent extensive revision before publication.',
+    4
+  ),
+  (
+    '66666666-6666-4666-8666-666666666105',
+    '55555555-5555-4555-8555-555555555501',
+    'deliberately',
+    'cố ý; có chủ đích',
+    '/dɪˈlɪb.ər.ət.li/',
+    'Researchers deliberately excluded incomplete surveys to prevent bias.',
+    5
+  ),
+  (
+    '66666666-6666-4666-8666-666666666106',
+    '55555555-5555-4555-8555-555555555501',
+    'resolve',
+    'quyết tâm; giải quyết; quyết định hướng hành động',
+    '/rɪˈzɒlv/',
+    'International cooperation is required to resolve cross-border pollution.',
+    6
+  ),
+  (
+    '66666666-6666-4666-8666-666666666107',
+    '55555555-5555-4555-8555-555555555501',
+    'hence',
+    'vì vậy; do đó',
+    '/hens/',
+    'Housing costs have doubled; hence, many young professionals commute from suburbs.',
+    7
+  ),
+  (
+    '66666666-6666-4666-8666-666666666108',
+    '55555555-5555-4555-8555-555555555501',
+    'incidentally',
+    'nhân tiện; tiện thể; tình cờ',
+    '/ˌɪn.sɪˈden.təl.i/',
+    'The new coastal park also incidentally protects nearby homes from storm surges.',
+    8
+  ),
+  (
+    '66666666-6666-4666-8666-666666666109',
+    '55555555-5555-4555-8555-555555555501',
+    'mitigate',
+    'giảm nhẹ; làm dịu bớt',
+    '/ˈmɪt.ɪ.ɡeɪt/',
+    'Urban green roofs help mitigate the heat island effect in summer.',
+    9
+  ),
+  (
+    '66666666-6666-4666-8666-666666666110',
+    '55555555-5555-4555-8555-555555555501',
+    'allocate',
+    'phân bổ; chỉ định nguồn lực',
+    '/ˈæl.ə.keɪt/',
+    'Universities must allocate adequate funding to both pure sciences and applied skills.',
+    10
+  ),
+  (
+    '66666666-6666-4666-8666-666666666111',
+    '55555555-5555-4555-8555-555555555501',
+    'empirical',
+    'dựa trên thực nghiệm; kinh nghiệm thực tế',
+    '/ɪmˈpɪr.ɪ.kəl/',
+    'The sleep study provided strong empirical evidence for memory consolidation.',
+    11
+  ),
+  (
+    '66666666-6666-4666-8666-666666666112',
+    '55555555-5555-4555-8555-555555555501',
+    'viable',
+    'khả thi; có thể tồn tại và phát triển',
+    '/ˈvaɪ.ə.bəl/',
+    'Solar-powered desalination is becoming an economically viable option for arid regions.',
+    12
+  ),
+  (
+    '66666666-6666-4666-8666-666666666113',
+    '55555555-5555-4555-8555-555555555501',
+    'ambiguous',
+    'mơ hồ; không rõ nghĩa',
+    '/æmˈbɪɡ.ju.əs/',
+    'Policy guidelines should avoid ambiguous language that confuses citizens.',
+    13
+  ),
+  (
+    '66666666-6666-4666-8666-666666666114',
+    '55555555-5555-4555-8555-555555555501',
+    'coherent',
+    'mạch lạc; chặt chẽ',
+    '/kəʊˈhɪə.rənt/',
+    'A coherent essay links each body paragraph logically to the central thesis.',
+    14
+  ),
+  (
+    '66666666-6666-4666-8666-666666666201',
+    '55555555-5555-4555-8555-555555555502',
+    'plummet',
+    'giảm mạnh đột ngột; lao dốc',
+    '/ˈplʌm.ɪt/',
+    'Coal consumption plummeted by nearly 40 percent over the decade.',
+    1
+  ),
+  (
+    '66666666-6666-4666-8666-666666666202',
+    '55555555-5555-4555-8555-555555555502',
+    'surge',
+    'tăng vọt; dâng trào',
+    '/sɜːdʒ/',
+    'Solar electricity output surged sixfold between 2010 and 2025.',
+    2
+  ),
+  (
+    '66666666-6666-4666-8666-666666666203',
+    '55555555-5555-4555-8555-555555555502',
+    'overtake',
+    'vượt qua; vượt mặt',
+    '/ˌəʊ.vəˈteɪk/',
+    'Germany overtook Spain in renewable electricity share by 2025.',
+    3
+  ),
+  (
+    '66666666-6666-4666-8666-666666666204',
+    '55555555-5555-4555-8555-555555555502',
+    'negligible',
+    'không đáng kể; rất nhỏ',
+    '/ˈneɡ.lɪ.dʒə.bəl/',
+    'Hydropower played a negligible role in Denmark’s electricity mix.',
+    4
+  ),
+  (
+    '66666666-6666-4666-8666-666666666205',
+    '55555555-5555-4555-8555-555555555502',
+    'indispensable',
+    'không thể thiếu; tối cần thiết',
+    '/ˌɪn.dɪˈspen.sə.bəl/',
+    'Critical thinking remains an indispensable skill in the digital age.',
+    5
+  ),
+  (
+    '66666666-6666-4666-8666-666666666206',
+    '55555555-5555-4555-8555-555555555502',
+    'mutually reinforcing',
+    'củng cố lẫn nhau; bổ trợ qua lại',
+    '/ˈmjuː.tʃu.ə.li ˌriː.ɪnˈfɔː.sɪŋ/',
+    'Theoretical research and practical innovation are mutually reinforcing.',
+    6
+  ),
+  (
+    '66666666-6666-4666-8666-666666666207',
+    '55555555-5555-4555-8555-555555555502',
+    'alleviate',
+    'làm giảm bớt (khó khăn, áp lực, đau đớn)',
+    '/əˈliː.vi.eɪt/',
+    'Expanding public rail networks can alleviate urban traffic congestion.',
+    7
+  ),
+  (
+    '66666666-6666-4666-8666-666666666208',
+    '55555555-5555-4555-8555-555555555502',
+    'fluctuate',
+    'dao động; biến động lên xuống',
+    '/ˈflʌk.tʃu.eɪt/',
+    'Oil prices fluctuated sharply throughout the final quarter.',
+    8
+  ),
+  (
+    '66666666-6666-4666-8666-666666666209',
+    '55555555-5555-4555-8555-555555555502',
+    'disparity',
+    'sự chênh lệch; sự bất bình đẳng',
+    '/dɪˈspær.ə.ti/',
+    'There remains a noticeable disparity in healthcare access between urban and rural areas.',
+    9
+  ),
+  (
+    '66666666-6666-4666-8666-666666666210',
+    '55555555-5555-4555-8555-555555555502',
+    'ubiquitous',
+    'có mặt khắp nơi; phổ biến rộng rãi',
+    '/juːˈbɪk.wɪ.təs/',
+    'Smartphones have become ubiquitous tools in modern university classrooms.',
+    10
+  )
+ON CONFLICT (id) DO UPDATE SET
+  term = EXCLUDED.term,
+  definition = EXCLUDED.definition,
+  phonetic = EXCLUDED.phonetic,
+  example = EXCLUDED.example,
+  order_index = EXCLUDED.order_index;

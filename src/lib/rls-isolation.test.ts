@@ -171,7 +171,7 @@ describe('Supabase RLS Multi-Account Isolation (Database & Storage)', () => {
     });
     expect(bForgeAttemptErr).toBeTruthy();
 
-    //Meanwhile User B CAN create and read their own attempt
+    // Meanwhile User B CAN create and read their own attempt
     const { data: attemptB, error: attemptBErr } = await clientB
       .from('attempts')
       .insert({
@@ -184,5 +184,59 @@ describe('Supabase RLS Multi-Account Isolation (Database & Storage)', () => {
       .single();
     expect(attemptBErr).toBeNull();
     expect(attemptB?.user_id).toBe(userBId);
+
+    // 5. Vocabulary Module RLS Isolation: User A private deck & starred progress are invisible to User B
+    const { data: deckA, error: deckAErr } = await clientA
+      .from('vocab_decks')
+      .insert({
+        user_id: userAId,
+        slug: `private-deck-${ts}`,
+        title: 'Private Deck of User A',
+        is_system: false,
+      })
+      .select('*')
+      .single();
+    expect(deckAErr).toBeNull();
+    expect(deckA?.id).toBeTruthy();
+
+    const { data: cardA, error: cardAErr } = await clientA
+      .from('vocab_cards')
+      .insert({
+        deck_id: deckA.id,
+        term: 'ubiquitous',
+        definition: 'có mặt khắp nơi',
+        order_index: 1,
+      })
+      .select('*')
+      .single();
+    expect(cardAErr).toBeNull();
+
+    const { error: progAErr } = await clientA.from('vocab_card_progress').insert({
+      user_id: userAId,
+      card_id: cardA.id,
+      deck_id: deckA.id,
+      is_starred: true,
+      learn_status: 'mastered',
+    });
+    expect(progAErr).toBeNull();
+
+    // User B tries to read User A's private deck, cards, and progress -> 0 rows returned!
+    const { data: bReadsDeckA } = await clientB
+      .from('vocab_decks')
+      .select('*')
+      .eq('id', deckA.id);
+    expect(bReadsDeckA).toEqual([]);
+
+    const { data: bReadsCardsA } = await clientB
+      .from('vocab_cards')
+      .select('*')
+      .eq('deck_id', deckA.id);
+    expect(bReadsCardsA).toEqual([]);
+
+    const { data: bReadsProgA } = await clientB
+      .from('vocab_card_progress')
+      .select('*')
+      .eq('deck_id', deckA.id);
+    expect(bReadsProgA).toEqual([]);
   });
 });

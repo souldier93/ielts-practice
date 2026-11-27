@@ -32,6 +32,10 @@
    - **Task 2**: Đề nghị luận học thuật (tối thiểu 250 từ, gợi ý 40 phút).
    - Khung soạn thảo tích hợp bộ đếm từ theo thời gian thực, đồng hồ bấm giờ và **tự động lưu nháp** với trạng thái rõ ràng (`Đang lưu...`, `Đã lưu`, `Lưu thất bại`). Trên điện thoại có nút đóng/mở lại đề bài ngay trong lúc viết mà không che ô nhập hay nút nộp bài.
    - Sau khi nộp: Đối chiếu bài viết của học viên với **bài mẫu Band 8.0** và bảng tiêu chí tự đánh giá.
+5. **Từ vựng IELTS kiểu Quizlet (`/vocab`)**
+   - **Thẻ ghi nhớ (Flashcards)**: Lật thẻ (`Phím cách` / nhấp thẻ), `Hiển thị gợi ý`, đọc phát âm tiếng Anh, gắn sao từ khó (`⭐`), bật/tắt `Theo dõi tiến độ` (`Đang học` / `Đã biết`), hoàn tác (`↩`) và trộn thẻ (`🔀`).
+   - **Chế độ Học (Learn)**: Học chia vòng kèm thanh tiến độ nhiều chặng, hỗ trợ **Trắc nghiệm**, **Tự luận** (nhận diện đồng nghĩa phân tách bởi `;` hoặc `,`, cho phép ghi đè) và **Thẻ ghi nhớ**, chọn hướng trả lời Tiếng Anh / Tiếng Việt, hộp thoại **Tùy chọn** (`Trộn thẻ`, `Học thuật ngữ có gắn sao`, `Hiệu ứng âm thanh`, `Khởi động lại Học`) và màn hình tổng kết vòng học.
+   - **Nhập từ file & Quản lý bộ từ**: Tải lên file `.csv`, `.tsv`, `.txt` hoặc dán hàng loạt (tự nhận diện Tab / `,` / `;` / `-` kèm bảng xem trước), xuất CSV và đồng bộ tiến độ riêng từng tài khoản bằng RLS.
 
 ---
 
@@ -72,9 +76,10 @@ npm install
 
 #### Cách B — Dùng Supabase Cloud
 1. Tạo project mới trên [https://supabase.com/dashboard](https://supabase.com/dashboard).
-2. Mở **SQL Editor**, sao chép và chạy lần lượt 2 tệp:
-   - Bước 2.1 (Tạo bảng, bucket `speaking-recordings` & chính sách bảo mật RLS): `supabase/migrations/20261127000000_initial_schema.sql`
-   - Bước 2.2 (Nạp 8 bài luyện mẫu đủ 4 kỹ năng): `supabase/seed.sql`
+2. Mở **SQL Editor**, sao chép và chạy lần lượt các tệp:
+   - Bước 2.1: `supabase/migrations/20261127000000_initial_schema.sql` (4 kỹ năng IELTS, Storage & RLS)
+   - Bước 2.2: `supabase/migrations/20261127010000_vocabulary_module.sql` (Kho từ vựng, Thẻ ghi nhớ, gắn sao & RLS)
+   - Bước 2.3: `supabase/seed.sql` (Nạp 8 bài luyện mẫu 4 kỹ năng + 2 bộ từ IELTS Academic mẫu)
 3. Trong mục **Authentication → URL Configuration**:
    - Đặt **Site URL**: `http://localhost:3000` (hoặc domain triển khai thật)
    - Thêm vào **Redirect URLs**: `http://localhost:3000/auth/callback`

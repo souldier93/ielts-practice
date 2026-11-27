@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { BookOpen, History, LayoutDashboard, LogOut } from 'lucide-react';
+import { BookOpen, History, Layers, LayoutDashboard, LogOut } from 'lucide-react';
 import { ALL_SKILLS, SKILL_META } from '@/lib/data';
 
 interface AppHeaderProps {
@@ -58,6 +58,17 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
                 </Link>
               );
             })}
+            <Link
+              href="/vocab"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                activeSkill === 'vocab'
+                  ? 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+              }`}
+            >
+              <Layers className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+              Từ vựng
+            </Link>
             {userEmail && (
               <Link
                 href="/history"
@@ -135,6 +146,16 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
             </Link>
           );
         })}
+        <Link
+          href="/vocab"
+          className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+            activeSkill === 'vocab'
+              ? 'bg-indigo-700 text-white'
+              : 'bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-50'
+          }`}
+        >
+          Từ vựng
+        </Link>
         {userEmail && (
           <Link
             href="/history"

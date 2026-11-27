@@ -3,12 +3,15 @@ import { redirect } from 'next/navigation';
 import {
   ArrowRight,
   BookOpen,
+  Brain,
   CheckCircle2,
   Clock,
   Headphones,
+  Layers,
   Mic,
   PenTool,
   PlayCircle,
+  Star,
 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import {
@@ -18,6 +21,7 @@ import {
   getUserAttempts,
   SKILL_META,
 } from '@/lib/data';
+import { getVocabDecksForUser } from '@/lib/vocab-data';
 import type { SkillType } from '@/lib/types';
 
 const SKILL_ICON: Record<SkillType, typeof Headphones> = {
@@ -33,10 +37,15 @@ export default async function DashboardPage() {
     redirect('/auth/login?next=/dashboard');
   }
 
-  const [exercises, attempts] = await Promise.all([
+  const [exercises, attempts, vocabDecks] = await Promise.all([
     getAllExercises(),
     getUserAttempts(user.id),
+    getVocabDecksForUser(user.id),
   ]);
+
+  const totalVocabCards = vocabDecks.reduce((acc, d) => acc + d.cardCount, 0);
+  const totalStarredCards = vocabDecks.reduce((acc, d) => acc + d.starredCount, 0);
+  const featuredVocabDeck = vocabDecks[0] ?? null;
 
   const exerciseMap = new Map(exercises.map((ex) => [ex.id, ex]));
   const inProgressAttempts = attempts.filter((a) => a.status === 'in_progress');
@@ -179,6 +188,65 @@ export default async function DashboardPage() {
                 </Link>
               );
             })}
+          </div>
+        </section>
+
+        {/* 2.5 Vocabulary Study Card (Quizlet-style Flashcards & Learn) */}
+        <section
+          aria-labelledby="vocab-banner-heading"
+          className="mt-8 rounded-2xl border border-indigo-200 bg-white p-5 shadow-xs sm:p-6"
+        >
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-0.5 text-xs font-bold text-indigo-800">
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                  Từ vựng IELTS • {vocabDecks.length} bộ ({totalVocabCards} thẻ)
+                </span>
+                {totalStarredCards > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900">
+                    <Star className="h-3 w-3 fill-amber-500 text-amber-500" aria-hidden="true" />
+                    {totalStarredCards} từ gắn sao
+                  </span>
+                )}
+              </div>
+              <h2
+                id="vocab-banner-heading"
+                className="text-lg font-bold text-slate-900 sm:text-xl"
+              >
+                Học từ mới kiểu Quizlet (Thẻ ghi nhớ, Học, Nhập từ file)
+              </h2>
+              <p className="text-sm text-slate-600">
+                Tạo bộ từ mới từ file CSV/TSV/TXT, gắn sao từ khó, trộn thẻ và luyện ghi nhớ theo vòng với Trắc nghiệm, Tự luận & Thẻ.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {featuredVocabDeck && (
+                <>
+                  <Link
+                    href={`/vocab/${featuredVocabDeck.slug}/flashcards`}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-teal-800"
+                  >
+                    <Layers className="h-4 w-4" aria-hidden="true" />
+                    Thẻ ghi nhớ
+                  </Link>
+                  <Link
+                    href={`/vocab/${featuredVocabDeck.slug}/learn`}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-800"
+                  >
+                    <Brain className="h-4 w-4" aria-hidden="true" />
+                    Học ngay
+                  </Link>
+                </>
+              )}
+              <Link
+                href="/vocab"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                Quản lý & Nhập file →
+              </Link>
+            </div>
           </div>
         </section>
 
