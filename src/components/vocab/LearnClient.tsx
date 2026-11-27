@@ -7,6 +7,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  Home,
   Layers,
   ListChecks,
   Moon,
@@ -650,53 +651,83 @@ export function LearnClient({
             : 'border-slate-200 bg-white/95'
         } backdrop-blur`}
       >
-        <div className="flex w-full items-center justify-between gap-3 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center">
-          <div className="relative justify-self-start">
-            <button
-              type="button"
-              onClick={() => setShowModeMenu((o) => !o)}
-              aria-expanded={showModeMenu}
-              className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
-                darkStudyTheme
-                  ? 'text-white hover:bg-white/10'
-                  : 'text-slate-900 hover:bg-slate-100'
-              }`}
+        <div className="flex w-full items-center justify-between gap-2 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center sm:gap-3">
+          <div className="flex items-center gap-1.5 justify-self-start sm:gap-2">
+            <Link
+              href={isLoggedIn ? '/dashboard' : '/'}
+              aria-label="Trở về trang chủ"
+              title="Trở về trang chủ"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition sm:px-3 sm:text-sm ${controlBtn}`}
             >
-              <Brain className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-              <span>Học</span>
-              <ChevronDown className="h-4 w-4 opacity-70" aria-hidden="true" />
-            </button>
+              <Home className="h-4 w-4 text-teal-400" aria-hidden="true" />
+              <span className="hidden sm:inline">Trang chủ</span>
+            </Link>
 
-            {showModeMenu && (
-              <div
-                className={`absolute left-0 mt-2 w-52 rounded-xl border p-1.5 shadow-lg ${
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowModeMenu((o) => !o)}
+                aria-expanded={showModeMenu}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-sm font-bold transition sm:gap-2 sm:px-3 ${
                   darkStudyTheme
-                    ? 'border-white/15 bg-[#1b213b] text-white'
-                    : 'border-slate-200 bg-white text-slate-900'
+                    ? 'text-white hover:bg-white/10'
+                    : 'text-slate-900 hover:bg-slate-100'
                 }`}
               >
-                <Link
-                  href={`/vocab/${deck.slug}/flashcards${
-                    options.starredOnly ? '?starred=1' : ''
-                  }`}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
-                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
-                  }`}
-                >
-                  <Layers className="h-4 w-4 text-teal-400" aria-hidden="true" />
-                  Thẻ ghi nhớ (Flashcards)
-                </Link>
-                <Link
-                  href={`/vocab/${deck.slug}`}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
-                    darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                <Brain className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                <span>Học</span>
+                <ChevronDown className="h-4 w-4 opacity-70" aria-hidden="true" />
+              </button>
+
+              {showModeMenu && (
+                <div
+                  className={`absolute left-0 mt-2 w-56 rounded-xl border p-1.5 shadow-lg ${
+                    darkStudyTheme
+                      ? 'border-white/15 bg-[#1b213b] text-white'
+                      : 'border-slate-200 bg-white text-slate-900'
                   }`}
                 >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  Danh sách thuật ngữ
-                </Link>
-              </div>
-            )}
+                  <Link
+                    href={`/vocab/${deck.slug}/flashcards${
+                      options.starredOnly ? '?starred=1' : ''
+                    }`}
+                    className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                      darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <Layers className="h-4 w-4 text-teal-400" aria-hidden="true" />
+                    Thẻ ghi nhớ (Flashcards)
+                  </Link>
+                  <Link
+                    href={`/vocab/${deck.slug}`}
+                    className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                      darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    Danh sách thuật ngữ
+                  </Link>
+                  <Link
+                    href="/vocab"
+                    className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                      darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <Layers className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                    Kho từ vựng
+                  </Link>
+                  <Link
+                    href={isLoggedIn ? '/dashboard' : '/'}
+                    className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
+                      darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <Home className="h-4 w-4 text-teal-400" aria-hidden="true" />
+                    Về trang chủ
+                  </Link>
+                </div>
+              )}
+            </div>
           </div>
 
           <p className="hidden max-w-md justify-self-center truncate text-center text-sm font-bold opacity-85 sm:block lg:max-w-lg">
