@@ -427,7 +427,7 @@ export function LearnClient({
 
   return (
     <div className={`flex min-h-dvh flex-col transition-colors ${bgPage}`}>
-      {/* Top Bar (Matching Screenshots 2 & 3) */}
+      {/* Top Bar (Full-width symmetrical 3-column grid so title sits dead-center) */}
       <header
         className={`sticky top-0 z-30 border-b px-4 py-3 sm:px-6 ${
           darkStudyTheme
@@ -435,8 +435,8 @@ export function LearnClient({
             : 'border-slate-200 bg-white/95'
         } backdrop-blur`}
       >
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <div className="relative">
+        <div className="flex w-full items-center justify-between gap-3 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center">
+          <div className="relative justify-self-start">
             <button
               type="button"
               onClick={() => setShowModeMenu((o) => !o)}
@@ -484,12 +484,12 @@ export function LearnClient({
             )}
           </div>
 
-          <p className="hidden truncate text-sm font-bold opacity-85 sm:block">
+          <p className="hidden max-w-md justify-self-center truncate text-center text-sm font-bold opacity-85 sm:block lg:max-w-lg">
             {deck.title}
             {options.starredOnly ? ' • Từ gắn sao' : ''}
           </p>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 justify-self-end">
             <button
               type="button"
               onClick={() => setDarkStudyTheme((d) => !d)}

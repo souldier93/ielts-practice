@@ -306,7 +306,7 @@ export function FlashcardsClient({
 
   return (
     <div className={`flex min-h-dvh flex-col transition-colors ${bgPage}`}>
-      {/* Top Study Navigation Bar (Matching Quizlet Screenshot 1) */}
+      {/* Top Study Navigation Bar (Full-width symmetrical 3-column grid so title is dead-center) */}
       <header
         className={`sticky top-0 z-30 border-b px-4 py-3 sm:px-6 ${
           darkStudyTheme
@@ -314,9 +314,9 @@ export function FlashcardsClient({
             : 'border-slate-200 bg-white/95'
         } backdrop-blur`}
       >
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+        <div className="flex w-full items-center justify-between gap-3 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center">
           {/* Left Mode Switcher Dropdown */}
-          <div className="relative">
+          <div className="relative justify-self-start">
             <button
               type="button"
               onClick={() => setShowModeMenu((o) => !o)}
@@ -362,8 +362,8 @@ export function FlashcardsClient({
             )}
           </div>
 
-          {/* Center Counter & Title */}
-          <div className="hidden min-w-0 flex-1 text-center sm:block">
+          {/* Center Counter & Title (Dead-center 50% aligned with flashcard below) */}
+          <div className="hidden max-w-md justify-self-center text-center sm:block lg:max-w-lg">
             <p className="text-xs font-bold tracking-wide opacity-80">
               {queueCards.length === 0
                 ? '0 / 0'
@@ -376,7 +376,7 @@ export function FlashcardsClient({
           </div>
 
           {/* Right Quick Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 justify-self-end sm:gap-2">
             <Link
               href={`/vocab/${deck.slug}/learn${starredOnly ? '?starred=1' : ''}`}
               className={`hidden items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition md:inline-flex ${controlBtn}`}
@@ -584,31 +584,44 @@ export function FlashcardsClient({
               </div>
             </div>
 
-            {/* Bottom Controls Bar */}
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-              {/* Left: Theo dõi tiến độ switch */}
-              <label
-                htmlFor="track-progress-switch"
-                className="inline-flex cursor-pointer items-center gap-2.5 text-xs font-bold sm:text-sm"
-              >
-                <span
-                  className={
-                    darkStudyTheme ? 'text-indigo-200' : 'text-slate-700'
-                  }
+            {/* Bottom Controls Bar (Symmetrical 3-column grid on desktop so X / Check sit dead-center under card) */}
+            <div className="mt-5 grid grid-cols-2 items-center gap-y-4 sm:grid-cols-[1fr_auto_1fr] sm:gap-y-0">
+              {/* Left: Theo dõi tiến độ pill switch */}
+              <div className="order-2 justify-self-start sm:order-1">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={trackProgress}
+                  onClick={() => setTrackProgress((v) => !v)}
+                  className="inline-flex items-center gap-2.5 text-xs font-bold sm:text-sm"
                 >
-                  Theo dõi tiến độ
-                </span>
-                <input
-                  id="track-progress-switch"
-                  type="checkbox"
-                  checked={trackProgress}
-                  onChange={(e) => setTrackProgress(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-500"
-                />
-              </label>
+                  <span
+                    className={
+                      darkStudyTheme ? 'text-indigo-200' : 'text-slate-700'
+                    }
+                  >
+                    Theo dõi tiến độ
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      trackProgress
+                        ? 'bg-indigo-500'
+                        : darkStudyTheme
+                        ? 'bg-slate-600'
+                        : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                        trackProgress ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
 
-              {/* Center: X / Check OR Prev / Next */}
-              <div className="flex items-center gap-3">
+              {/* Center: X / Check OR Prev / Next (Dead-center 50%) */}
+              <div className="order-1 col-span-2 flex items-center justify-center gap-3 sm:order-2 sm:col-span-1 sm:justify-self-center">
                 {trackProgress ? (
                   <>
                     <button
@@ -655,7 +668,7 @@ export function FlashcardsClient({
               </div>
 
               {/* Right: Undo & Shuffle */}
-              <div className="flex items-center gap-2">
+              <div className="order-3 flex items-center gap-2 justify-self-end">
                 <button
                   type="button"
                   onClick={handleUndo}
