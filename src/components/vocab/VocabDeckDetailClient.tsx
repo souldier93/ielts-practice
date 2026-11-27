@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Brain,
@@ -19,16 +19,27 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react';
+import {
+  getVocabStorageUserKey,
+  mergeRemoteAndLocalCardProgress,
+  readLocalDeckProgress,
+  writeLocalCardProgressPatch,
+} from '@/lib/vocab-session';
 import { speakVocabText } from '@/lib/vocab-speech';
 import { exportVocabToCsv, shuffleArray } from '@/lib/vocab-utils';
 import { VocabImportForm } from './VocabImportForm';
-import type { VocabCardWithProgress, VocabDeck } from '@/lib/vocab-types';
+import type {
+  VocabCardProgress,
+  VocabCardWithProgress,
+  VocabDeck,
+} from '@/lib/vocab-types';
 
 interface VocabDeckDetailClientProps {
   deck: VocabDeck;
   initialCards: VocabCardWithProgress[];
   canEdit: boolean;
   isLoggedIn: boolean;
+  userId?: string | null;
 }
 
 type FilterMode = 'all' | 'starred' | 'learning' | 'known';
@@ -38,8 +49,10 @@ export function VocabDeckDetailClient({
   initialCards,
   canEdit,
   isLoggedIn,
+  userId = null,
 }: VocabDeckDetailClientProps) {
   const router = useRouter();
+  const userKey = getVocabStorageUserKey(userId);
   const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
@@ -51,12 +64,47 @@ export function VocabDeckDetailClient({
   const [editExample, setEditExample] = useState('');
   const [busyAction, setBusyAction] = useState('');
 
+  // Reconcile fresh progress on mount so navigating back from Flashcards/Learn never shows stale counts
+  useEffect(() => {
+    let cancelled = false;
+    const apply = (remoteRows: VocabCardProgress[] | null) => {
+      if (cancelled) return;
+      const localStore = readLocalDeckProgress(userKey, deck.id);
+      setCards(mergeRemoteAndLocalCardProgress(initialCards, remoteRows, localStore));
+    };
+
+    const frame = window.requestAnimationFrame(() => apply(null));
+    if (isLoggedIn) {
+      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.progress)) {
+            apply(data.progress as VocabCardProgress[]);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [deck.id, initialCards, isLoggedIn, userKey]);
+
   const starredCount = cards.filter((c) => c.is_starred).length;
   const knownCount = cards.filter(
     (c) => c.flashcard_status === 'known' || c.learn_status === 'mastered'
   ).length;
   const learningCount = cards.filter(
     (c) => c.flashcard_status === 'learning' || c.learn_status === 'learning'
+  ).length;
+  const flashcardDoneCount = cards.filter(
+    (c) => c.flashcard_status === 'known' || c.flashcard_status === 'learning'
+  ).length;
+  const learnMasteredCount = cards.filter(
+    (c) => c.learn_status === 'mastered'
   ).length;
 
   const filteredCards = useMemo(() => {
@@ -91,11 +139,15 @@ export function VocabDeckDetailClient({
     setCards((prev) =>
       prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
     );
+    writeLocalCardProgressPatch(userKey, deck.id, card.id, {
+      is_starred: nextStar,
+    });
 
     if (isLoggedIn) {
       await fetch('/api/vocab/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           cardId: card.id,
           deckId: deck.id,
@@ -337,7 +389,13 @@ export function VocabDeckDetailClient({
             </span>
             <div>
               <p className="text-sm font-bold text-slate-900">Thẻ ghi nhớ</p>
-              <p className="text-xs text-slate-600">Lật thẻ, gợi ý, trộn thẻ</p>
+              <p className="text-xs text-slate-600">
+                {flashcardDoneCount > 0 && flashcardDoneCount < cards.length
+                  ? `Tiếp tục từ thẻ ${flashcardDoneCount + 1}/${cards.length}`
+                  : flashcardDoneCount === cards.length && cards.length > 0
+                  ? `Đã xem ${cards.length}/${cards.length} thẻ • Ôn tiếp`
+                  : 'Lật thẻ, gợi ý, trộn thẻ'}
+              </p>
             </div>
           </Link>
 
@@ -350,7 +408,11 @@ export function VocabDeckDetailClient({
             </span>
             <div>
               <p className="text-sm font-bold text-slate-900">Học (Learn)</p>
-              <p className="text-xs text-slate-600">Trắc nghiệm, tự luận, thẻ</p>
+              <p className="text-xs text-slate-600">
+                {learnMasteredCount > 0 || learningCount > 0
+                  ? `Tiếp tục học (${learnMasteredCount}/${cards.length} đã thuộc)`
+                  : 'Trắc nghiệm, tự luận, thẻ'}
+              </p>
             </div>
           </Link>
 
@@ -560,9 +622,25 @@ export function VocabDeckDetailClient({
                 >
                   <div className="grid flex-1 gap-3 sm:grid-cols-12 sm:items-center">
                     <div className="sm:col-span-5 sm:border-r sm:border-slate-100 sm:pr-4">
-                      <p className="text-base font-bold text-slate-900">
-                        {card.term}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-base font-bold text-slate-900">
+                          {card.term}
+                        </p>
+                        {(card.flashcard_status === 'known' ||
+                          card.learn_status === 'mastered') && (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
+                            Đã biết
+                          </span>
+                        )}
+                        {(card.flashcard_status === 'learning' ||
+                          card.learn_status === 'learning') &&
+                          card.flashcard_status !== 'known' &&
+                          card.learn_status !== 'mastered' && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-200">
+                              Đang học
+                            </span>
+                          )}
+                      </div>
                       {card.phonetic && (
                         <p className="font-mono text-xs text-slate-500">
                           {card.phonetic}

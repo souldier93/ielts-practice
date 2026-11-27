@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BookMarked,
   Brain,
@@ -22,10 +22,28 @@ interface VocabHubClientProps {
 
 export function VocabHubClient({ decks, isLoggedIn }: VocabHubClientProps) {
   const router = useRouter();
+  const [deckList, setDeckList] = useState<VocabDeckSummary[]>(decks);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  const userDecks = decks.filter((d) => !d.is_system);
-  const systemDecks = decks.filter((d) => d.is_system);
+  // Sync fresh deck mastery stats on mount so navigating back from Learn/Flashcards never shows stale percentages
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    let cancelled = false;
+    void fetch('/api/vocab/decks', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.decks) && data.decks.length > 0) {
+          setDeckList(data.decks as VocabDeckSummary[]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn]);
+
+  const userDecks = deckList.filter((d) => !d.is_system);
+  const systemDecks = deckList.filter((d) => d.is_system);
 
   return (
     <div className="space-y-8">

@@ -32,6 +32,7 @@ async function VocabDeckDetailContent({
           initialCards={data.cards}
           canEdit={canEdit}
           isLoggedIn={Boolean(user)}
+          userId={user?.id ?? null}
         />
       </main>
     </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -20,15 +20,32 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  clearFlashcardSession,
+  clearLocalDeckModeProgress,
+  computeFlashcardResumeState,
+  getVocabStorageUserKey,
+  mergeRemoteAndLocalCardProgress,
+  readFlashcardSession,
+  readLocalDeckProgress,
+  writeFlashcardSession,
+  writeLocalCardProgressPatch,
+} from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
 import { buildCardHint, shuffleArray } from '@/lib/vocab-utils';
-import type { VocabCardWithProgress, VocabDeck } from '@/lib/vocab-types';
+import type {
+  FlashcardStatus,
+  VocabCardProgress,
+  VocabCardWithProgress,
+  VocabDeck,
+} from '@/lib/vocab-types';
 
 interface FlashcardsClientProps {
   deck: VocabDeck;
   initialCards: VocabCardWithProgress[];
   initialStarredOnly: boolean;
   isLoggedIn: boolean;
+  userId?: string | null;
 }
 
 interface HistoryEntry {
@@ -43,34 +60,122 @@ export function FlashcardsClient({
   initialCards,
   initialStarredOnly,
   isLoggedIn,
+  userId = null,
 }: FlashcardsClientProps) {
-  const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
-  const [trackProgress, setTrackProgress] = useState(true);
-  const [starredOnly, setStarredOnly] = useState(
-    initialStarredOnly && initialCards.some((c) => c.is_starred)
+  const userKey = getVocabStorageUserKey(userId);
+  const initialStarredFlag =
+    initialStarredOnly && initialCards.some((c) => c.is_starred);
+  const initialResume = useMemo(
+    () =>
+      computeFlashcardResumeState(initialCards, {
+        starredOnly: initialStarredFlag,
+      }),
+    [initialCards, initialStarredFlag]
   );
-  const [shuffled, setShuffled] = useState(false);
+
+  const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
+  const [trackProgress, setTrackProgress] = useState(initialResume.trackProgress);
+  const [starredOnly, setStarredOnly] = useState(initialStarredFlag);
+  const [shuffled, setShuffled] = useState(initialResume.shuffled);
   const [soundEffects, setSoundEffects] = useState(true);
-  const [frontLang, setFrontLang] = useState<'en' | 'vi'>('en');
+  const [frontLang, setFrontLang] = useState<'en' | 'vi'>(initialResume.frontLang);
   const [darkStudyTheme, setDarkStudyTheme] = useState(true);
+  const [reviewOnlyLearning, setReviewOnlyLearning] = useState(
+    initialResume.reviewOnlyLearning
+  );
 
-  const [queueIds, setQueueIds] = useState<string[]>(() => {
-    const base =
-      initialStarredOnly && initialCards.some((c) => c.is_starred)
-        ? initialCards.filter((c) => c.is_starred)
-        : initialCards;
-    return base.map((c) => c.id);
-  });
-
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [queueIds, setQueueIds] = useState<string[]>(initialResume.queueIds);
+  const [currentIndex, setCurrentIndex] = useState(initialResume.currentIndex);
   const [isFlipped, setIsFlipped] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [sessionResults, setSessionResults] = useState<
     Record<string, 'learning' | 'known'>
-  >({});
+  >(initialResume.sessionResults);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [showOptionsModal, setShowOptionsModal] = useState(false);
+
+  const hasUserActedRef = useRef(false);
+
+  const saveSessionSnapshot = useCallback(
+    (next: {
+      queueIds: string[];
+      currentIndex: number;
+      shuffled: boolean;
+      frontLang: 'en' | 'vi';
+      trackProgress: boolean;
+      reviewOnlyLearning: boolean;
+      starredOnly: boolean;
+      sessionResults?: Record<string, 'learning' | 'known'>;
+    }) => {
+      writeFlashcardSession(userKey, deck.id, next.starredOnly, {
+        queueIds: next.queueIds,
+        currentIndex: next.currentIndex,
+        shuffled: next.shuffled,
+        frontLang: next.frontLang,
+        trackProgress: next.trackProgress,
+        reviewOnlyLearning: next.reviewOnlyLearning,
+        ...(next.reviewOnlyLearning && next.sessionResults
+          ? { subRoundResults: next.sessionResults }
+          : {}),
+      });
+    },
+    [deck.id, userKey]
+  );
+
+  // Reconcile on mount with localStorage snapshot + fresh DB progress (defeats Next.js Router Cache & supports guest mode)
+  useEffect(() => {
+    let cancelled = false;
+
+    const applyMergedState = (remoteRows: VocabCardProgress[] | null) => {
+      if (cancelled || hasUserActedRef.current) return;
+      const localStore = readLocalDeckProgress(userKey, deck.id);
+      const mergedCards = mergeRemoteAndLocalCardProgress(
+        initialCards,
+        remoteRows,
+        localStore
+      );
+      const useStarred =
+        initialStarredOnly && mergedCards.some((c) => c.is_starred);
+      const snapshot = readFlashcardSession(userKey, deck.id, useStarred);
+      const resumed = computeFlashcardResumeState(mergedCards, {
+        starredOnly: useStarred,
+        snapshot,
+      });
+
+      setCards(mergedCards);
+      setStarredOnly(useStarred);
+      setQueueIds(resumed.queueIds);
+      setCurrentIndex(resumed.currentIndex);
+      setSessionResults(resumed.sessionResults);
+      setShuffled(resumed.shuffled);
+      setFrontLang(resumed.frontLang);
+      setTrackProgress(resumed.trackProgress);
+      setReviewOnlyLearning(resumed.reviewOnlyLearning);
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      applyMergedState(null);
+    });
+
+    if (isLoggedIn) {
+      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.progress)) {
+            applyMergedState(data.progress as VocabCardProgress[]);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [deck.id, initialCards, initialStarredOnly, isLoggedIn, userKey]);
 
   const cardMap = useMemo(
     () => new Map(cards.map((c) => [c.id, c])),
@@ -110,39 +215,104 @@ export function FlashcardsClient({
       nextShuffled?: boolean;
       onlyCardIds?: string[];
       resetResults?: boolean;
+      sourceCards?: VocabCardWithProgress[];
     }) => {
+      hasUserActedRef.current = true;
+      const workingCards = opts.sourceCards ?? cards;
       const useStarred = opts.nextStarredOnly ?? starredOnly;
       const useShuffle = opts.nextShuffled ?? shuffled;
-      let pool = opts.onlyCardIds
-        ? cards.filter((c) => opts.onlyCardIds!.includes(c.id))
-        : useStarred
-        ? cards.filter((c) => c.is_starred)
-        : cards;
+      const isReviewSubRound = Boolean(opts.onlyCardIds);
 
+      let pool = opts.onlyCardIds
+        ? workingCards.filter((c) => opts.onlyCardIds!.includes(c.id))
+        : useStarred
+        ? workingCards.filter((c) => c.is_starred)
+        : workingCards;
+
+      let resolvedStarred = useStarred;
       if (pool.length === 0 && useStarred) {
-        pool = cards;
+        pool = workingCards;
+        resolvedStarred = false;
         setStarredOnly(false);
       }
 
-      const ids = (useShuffle ? shuffleArray(pool) : pool).map((c) => c.id);
-      setQueueIds(ids);
-      setCurrentIndex(0);
+      let nextIds: string[];
+      let nextIndex = 0;
+      let nextResults: Record<string, 'learning' | 'known'>;
+
+      if (opts.resetResults !== false) {
+        nextIds = (useShuffle ? shuffleArray(pool) : pool).map((c) => c.id);
+        nextIndex = 0;
+        nextResults = {};
+      } else {
+        // Preserve already-marked cards & resume right at remaining unseen cards (e.g. when shuffling mid-deck)
+        const baseResults: Record<string, 'learning' | 'known'> = {};
+        if (isReviewSubRound) {
+          for (const c of pool) {
+            if (sessionResults[c.id]) baseResults[c.id] = sessionResults[c.id];
+          }
+        } else {
+          for (const c of pool) {
+            if (c.flashcard_status === 'known' || c.flashcard_status === 'learning') {
+              baseResults[c.id] = c.flashcard_status;
+            }
+          }
+        }
+        nextResults = baseResults;
+
+        if (trackProgress) {
+          const answered = pool.filter((c) => Boolean(baseResults[c.id]));
+          const unanswered = pool.filter((c) => !baseResults[c.id]);
+          const orderedUnanswered = useShuffle ? shuffleArray(unanswered) : unanswered;
+          nextIds = [...answered, ...orderedUnanswered].map((c) => c.id);
+          nextIndex = answered.length;
+        } else {
+          nextIds = (useShuffle ? shuffleArray(pool) : pool).map((c) => c.id);
+          nextIndex = 0;
+        }
+      }
+
+      setQueueIds(nextIds);
+      setCurrentIndex(nextIndex);
       setIsFlipped(false);
       setShowHint(false);
       setHistory([]);
-      if (opts.resetResults !== false) {
-        setSessionResults({});
-      }
+      setSessionResults(nextResults);
+      setReviewOnlyLearning(isReviewSubRound);
+
+      saveSessionSnapshot({
+        queueIds: nextIds,
+        currentIndex: nextIndex,
+        shuffled: useShuffle,
+        frontLang,
+        trackProgress,
+        reviewOnlyLearning: isReviewSubRound,
+        starredOnly: resolvedStarred,
+        sessionResults: nextResults,
+      });
     },
-    [cards, shuffled, starredOnly]
+    [
+      cards,
+      frontLang,
+      saveSessionSnapshot,
+      sessionResults,
+      shuffled,
+      starredOnly,
+      trackProgress,
+    ]
   );
 
   const persistProgress = useCallback(
-    (cardId: string, patch: Record<string, unknown>) => {
+    (
+      cardId: string,
+      patch: { is_starred?: boolean; flashcard_status?: FlashcardStatus }
+    ) => {
+      writeLocalCardProgressPatch(userKey, deck.id, cardId, patch);
       if (!isLoggedIn) return;
       void fetch('/api/vocab/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           cardId,
           deckId: deck.id,
@@ -150,11 +320,12 @@ export function FlashcardsClient({
         }),
       }).catch(() => {});
     },
-    [deck.id, isLoggedIn]
+    [deck.id, isLoggedIn, userKey]
   );
 
   const toggleStar = useCallback(
     (card: VocabCardWithProgress) => {
+      hasUserActedRef.current = true;
       const nextStar = !card.is_starred;
       setCards((prev) =>
         prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
@@ -167,6 +338,7 @@ export function FlashcardsClient({
   const handleMarkCard = useCallback(
     (status: 'learning' | 'known') => {
       if (!activeCard) return;
+      hasUserActedRef.current = true;
       playVocabSound(status === 'known' ? 'correct' : 'wrong', soundEffects);
 
       setHistory((prev) => [
@@ -179,7 +351,13 @@ export function FlashcardsClient({
         },
       ]);
 
-      setSessionResults((prev) => ({ ...prev, [activeCard.id]: status }));
+      const nextResults: Record<string, 'learning' | 'known'> = {
+        ...sessionResults,
+        [activeCard.id]: status,
+      };
+      const nextIndex = currentIndex + 1;
+
+      setSessionResults(nextResults);
       setCards((prev) =>
         prev.map((c) =>
           c.id === activeCard.id ? { ...c, flashcard_status: status } : c
@@ -189,57 +367,143 @@ export function FlashcardsClient({
 
       setIsFlipped(false);
       setShowHint(false);
-      setCurrentIndex((idx) => idx + 1);
+      setCurrentIndex(nextIndex);
+
+      saveSessionSnapshot({
+        queueIds,
+        currentIndex: nextIndex,
+        shuffled,
+        frontLang,
+        trackProgress,
+        reviewOnlyLearning,
+        starredOnly,
+        sessionResults: nextResults,
+      });
     },
-    [activeCard, currentIndex, persistProgress, sessionResults, soundEffects]
+    [
+      activeCard,
+      currentIndex,
+      frontLang,
+      persistProgress,
+      queueIds,
+      reviewOnlyLearning,
+      saveSessionSnapshot,
+      sessionResults,
+      shuffled,
+      soundEffects,
+      starredOnly,
+      trackProgress,
+    ]
   );
 
   const handleUndo = useCallback(() => {
     if (history.length === 0) return;
+    hasUserActedRef.current = true;
     const last = history[history.length - 1];
     setHistory((prev) => prev.slice(0, -1));
-    setSessionResults((prev) => {
-      const next = { ...prev };
-      if (last.prevResult) {
-        next[last.cardId] = last.prevResult;
-      } else {
-        delete next[last.cardId];
-      }
-      return next;
-    });
+
+    const nextResults = { ...sessionResults };
+    if (last.prevResult) {
+      nextResults[last.cardId] = last.prevResult;
+    } else {
+      delete nextResults[last.cardId];
+    }
+    const revertedStatus: FlashcardStatus = last.prevResult ?? 'unseen';
+
+    setSessionResults(nextResults);
+    setCards((prev) =>
+      prev.map((c) =>
+        c.id === last.cardId ? { ...c, flashcard_status: revertedStatus } : c
+      )
+    );
+    persistProgress(last.cardId, { flashcard_status: revertedStatus });
     setCurrentIndex(last.prevIndex);
     setIsFlipped(false);
     setShowHint(false);
-  }, [history]);
+
+    saveSessionSnapshot({
+      queueIds,
+      currentIndex: last.prevIndex,
+      shuffled,
+      frontLang,
+      trackProgress,
+      reviewOnlyLearning,
+      starredOnly,
+      sessionResults: nextResults,
+    });
+  }, [
+    frontLang,
+    history,
+    persistProgress,
+    queueIds,
+    reviewOnlyLearning,
+    saveSessionSnapshot,
+    sessionResults,
+    shuffled,
+    starredOnly,
+    trackProgress,
+  ]);
 
   const handlePrevNext = useCallback(
     (delta: -1 | 1) => {
+      hasUserActedRef.current = true;
       setIsFlipped(false);
       setShowHint(false);
-      setCurrentIndex((idx) =>
-        Math.max(0, Math.min(queueCards.length - 1, idx + delta))
-      );
+      const nextIdx = Math.max(0, Math.min(queueCards.length - 1, currentIndex + delta));
+      setCurrentIndex(nextIdx);
+      saveSessionSnapshot({
+        queueIds,
+        currentIndex: nextIdx,
+        shuffled,
+        frontLang,
+        trackProgress,
+        reviewOnlyLearning,
+        starredOnly,
+        sessionResults,
+      });
     },
-    [queueCards.length]
+    [
+      currentIndex,
+      frontLang,
+      queueCards.length,
+      queueIds,
+      reviewOnlyLearning,
+      saveSessionSnapshot,
+      sessionResults,
+      shuffled,
+      starredOnly,
+      trackProgress,
+    ]
   );
 
   const handleToggleShuffle = useCallback(() => {
     const nextShuffled = !shuffled;
     setShuffled(nextShuffled);
-    rebuildQueue({ nextShuffled, resetResults: false });
-  }, [rebuildQueue, shuffled]);
+    rebuildQueue({
+      nextShuffled,
+      onlyCardIds: reviewOnlyLearning ? queueIds : undefined,
+      resetResults: false,
+    });
+  }, [queueIds, rebuildQueue, reviewOnlyLearning, shuffled]);
 
   const handleResetAll = useCallback(async () => {
+    hasUserActedRef.current = true;
+    clearLocalDeckModeProgress(userKey, deck.id, 'flashcards');
+    clearFlashcardSession(userKey, deck.id);
     if (isLoggedIn) {
       await fetch(
         `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=flashcards`,
-        { method: 'DELETE' }
+        { method: 'DELETE', keepalive: true }
       ).catch(() => {});
     }
-    setCards((prev) => prev.map((c) => ({ ...c, flashcard_status: 'unseen' })));
-    rebuildQueue({ resetResults: true });
+    const resetCards = cards.map((c) => ({
+      ...c,
+      flashcard_status: 'unseen' as const,
+    }));
+    setCards(resetCards);
+    rebuildQueue({ sourceCards: resetCards, resetResults: true });
     setShowOptionsModal(false);
-  }, [deck.id, isLoggedIn, rebuildQueue]);
+  }, [cards, deck.id, isLoggedIn, rebuildQueue, userKey]);
 
   // Keyboard shortcuts (Space to flip, ArrowLeft/1 for Đang học, ArrowRight/2 for Đã biết)
   useEffect(() => {
@@ -487,6 +751,16 @@ export function FlashcardsClient({
                     </button>
 
                     <div className="flex items-center gap-1.5">
+                      {activeCard.flashcard_status === 'known' && (
+                        <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
+                          Đã biết
+                        </span>
+                      )}
+                      {activeCard.flashcard_status === 'learning' && (
+                        <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-400">
+                          Đang học
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -576,6 +850,16 @@ export function FlashcardsClient({
                     </span>
 
                     <div className="flex items-center gap-1.5">
+                      {activeCard.flashcard_status === 'known' && (
+                        <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
+                          Đã biết
+                        </span>
+                      )}
+                      {activeCard.flashcard_status === 'learning' && (
+                        <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-400">
+                          Đang học
+                        </span>
+                      )}
                       <button
                         type="button"
                         tabIndex={isFlipped ? 0 : -1}
@@ -658,7 +942,21 @@ export function FlashcardsClient({
                   type="button"
                   role="switch"
                   aria-checked={trackProgress}
-                  onClick={() => setTrackProgress((v) => !v)}
+                  onClick={() => {
+                    hasUserActedRef.current = true;
+                    const nextTrack = !trackProgress;
+                    setTrackProgress(nextTrack);
+                    saveSessionSnapshot({
+                      queueIds,
+                      currentIndex,
+                      shuffled,
+                      frontLang,
+                      trackProgress: nextTrack,
+                      reviewOnlyLearning,
+                      starredOnly,
+                      sessionResults,
+                    });
+                  }}
                   className="inline-flex items-center gap-2.5 text-xs font-bold sm:text-sm"
                 >
                   <span
@@ -816,7 +1114,7 @@ export function FlashcardsClient({
 
               <button
                 type="button"
-                onClick={() => rebuildQueue({ resetResults: true })}
+                onClick={() => void handleResetAll()}
                 className={`inline-flex items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-bold ${controlBtn}`}
               >
                 Lật lại toàn bộ
@@ -879,7 +1177,7 @@ export function FlashcardsClient({
                 onClick={() => {
                   const next = !starredOnly;
                   setStarredOnly(next);
-                  rebuildQueue({ nextStarredOnly: next, resetResults: true });
+                  rebuildQueue({ nextStarredOnly: next, resetResults: false });
                 }}
                 className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition disabled:opacity-40 ${
                   starredOnly
@@ -913,8 +1211,19 @@ export function FlashcardsClient({
                 <button
                   type="button"
                   onClick={() => {
+                    hasUserActedRef.current = true;
                     setFrontLang('en');
                     setIsFlipped(false);
+                    saveSessionSnapshot({
+                      queueIds,
+                      currentIndex,
+                      shuffled,
+                      frontLang: 'en',
+                      trackProgress,
+                      reviewOnlyLearning,
+                      starredOnly,
+                      sessionResults,
+                    });
                   }}
                   className={`rounded-xl border py-2.5 text-xs font-bold ${
                     frontLang === 'en'
@@ -927,8 +1236,19 @@ export function FlashcardsClient({
                 <button
                   type="button"
                   onClick={() => {
+                    hasUserActedRef.current = true;
                     setFrontLang('vi');
                     setIsFlipped(false);
+                    saveSessionSnapshot({
+                      queueIds,
+                      currentIndex,
+                      shuffled,
+                      frontLang: 'vi',
+                      trackProgress,
+                      reviewOnlyLearning,
+                      starredOnly,
+                      sessionResults,
+                    });
                   }}
                   className={`rounded-xl border py-2.5 text-xs font-bold ${
                     frontLang === 'vi'

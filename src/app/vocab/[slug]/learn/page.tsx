@@ -29,6 +29,7 @@ async function LearnContent({
       initialCards={data.cards}
       initialStarredOnly={query.starred === '1'}
       isLoggedIn={Boolean(user)}
+      userId={user?.id ?? null}
     />
   );
 }

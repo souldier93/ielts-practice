@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Brain,
@@ -19,10 +19,21 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  clearLearnSession,
+  clearLocalDeckModeProgress,
+  computeLearnResumeState,
+  getVocabStorageUserKey,
+  mergeRemoteAndLocalCardProgress,
+  readLearnSession,
+  readLocalDeckProgress,
+  writeLearnSession,
+  writeLocalCardProgressPatch,
+  type LearnRoundOutcome,
+} from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
 import {
   buildMultipleChoiceOptions,
-  DEFAULT_LEARN_OPTIONS,
   isWrittenVocabAnswerCorrect,
   pickAnswerLanguage,
   pickQuestionKind,
@@ -30,6 +41,8 @@ import {
 } from '@/lib/vocab-utils';
 import type {
   LearnOptions,
+  LearnStatus,
+  VocabCardProgress,
   VocabCardWithProgress,
   VocabDeck,
 } from '@/lib/vocab-types';
@@ -39,11 +52,7 @@ interface LearnClientProps {
   initialCards: VocabCardWithProgress[];
   initialStarredOnly: boolean;
   isLoggedIn: boolean;
-}
-
-interface RoundOutcome {
-  cardId: string;
-  correct: boolean;
+  userId?: string | null;
 }
 
 export function LearnClient({
@@ -51,42 +60,40 @@ export function LearnClient({
   initialCards,
   initialStarredOnly,
   isLoggedIn,
+  userId = null,
 }: LearnClientProps) {
+  const userKey = getVocabStorageUserKey(userId);
+  const initialResume = useMemo(
+    () =>
+      computeLearnResumeState(initialCards, {
+        initialStarredOnly,
+      }),
+    [initialCards, initialStarredOnly]
+  );
+
   const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
   const [darkStudyTheme, setDarkStudyTheme] = useState(true);
-  const [options, setOptions] = useState<LearnOptions>(() => ({
-    ...DEFAULT_LEARN_OPTIONS,
-    starredOnly:
-      initialStarredOnly && initialCards.some((c) => c.is_starred),
-  }));
+  const [options, setOptions] = useState<LearnOptions>(initialResume.options);
 
   // Draft state inside "Tùy chọn" modal before clicking "Lưu"
-  const [draftOptions, setDraftOptions] = useState<LearnOptions>(options);
+  const [draftOptions, setDraftOptions] = useState<LearnOptions>(
+    initialResume.options
+  );
   const [showOptionsModal, setShowOptionsModal] = useState(false);
   const [showModeMenu, setShowModeMenu] = useState(false);
 
   // Round session state
-  const [roundCardIds, setRoundCardIds] = useState<string[]>(() =>
-    selectNextLearnRound(initialCards, {
-      shuffle: false,
-      starredOnly:
-        initialStarredOnly && initialCards.some((c) => c.is_starred),
-      roundSize: DEFAULT_LEARN_OPTIONS.roundSize,
-    }).map((c) => c.id)
+  const [roundCardIds, setRoundCardIds] = useState<string[]>(
+    initialResume.roundCardIds
   );
-  const [stepIndex, setStepIndex] = useState(0);
-  const [roundNumber, setRoundNumber] = useState(0);
-  const [phase, setPhase] = useState<'question' | 'checkpoint'>(() =>
-    selectNextLearnRound(initialCards, {
-      shuffle: false,
-      starredOnly:
-        initialStarredOnly && initialCards.some((c) => c.is_starred),
-      roundSize: DEFAULT_LEARN_OPTIONS.roundSize,
-    }).length > 0
-      ? 'question'
-      : 'checkpoint'
+  const [stepIndex, setStepIndex] = useState(initialResume.stepIndex);
+  const [roundNumber, setRoundNumber] = useState(initialResume.roundNumber);
+  const [phase, setPhase] = useState<'question' | 'checkpoint'>(
+    initialResume.phase
   );
-  const [roundOutcomes, setRoundOutcomes] = useState<RoundOutcome[]>([]);
+  const [roundOutcomes, setRoundOutcomes] = useState<LearnRoundOutcome[]>(
+    initialResume.roundOutcomes
+  );
 
   // Per-question UI interaction state
   const [cardRevealed, setCardRevealed] = useState(false);
@@ -95,6 +102,73 @@ export function LearnClient({
   const [answerFeedback, setAnswerFeedback] = useState<
     null | { correct: boolean; expectedText: string; canOverride?: boolean }
   >(null);
+
+  const hasUserActedRef = useRef(false);
+
+  const saveLearnSnapshot = useCallback(
+    (next: {
+      roundCardIds: string[];
+      stepIndex: number;
+      roundNumber: number;
+      phase: 'question' | 'checkpoint';
+      roundOutcomes: LearnRoundOutcome[];
+      options: LearnOptions;
+    }) => {
+      writeLearnSession(userKey, deck.id, initialStarredOnly, next);
+    },
+    [deck.id, initialStarredOnly, userKey]
+  );
+
+  // Reconcile on mount with localStorage mid-round snapshot + fresh DB progress (defeats Next.js Router Cache & supports guest mode)
+  useEffect(() => {
+    let cancelled = false;
+
+    const applyMergedState = (remoteRows: VocabCardProgress[] | null) => {
+      if (cancelled || hasUserActedRef.current) return;
+      const localStore = readLocalDeckProgress(userKey, deck.id);
+      const mergedCards = mergeRemoteAndLocalCardProgress(
+        initialCards,
+        remoteRows,
+        localStore
+      );
+      const snapshot = readLearnSession(userKey, deck.id, initialStarredOnly);
+      const resumed = computeLearnResumeState(mergedCards, {
+        initialStarredOnly,
+        snapshot,
+      });
+
+      setCards(mergedCards);
+      setOptions(resumed.options);
+      setDraftOptions(resumed.options);
+      setRoundCardIds(resumed.roundCardIds);
+      setStepIndex(resumed.stepIndex);
+      setRoundNumber(resumed.roundNumber);
+      setPhase(resumed.phase);
+      setRoundOutcomes(resumed.roundOutcomes);
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      applyMergedState(null);
+    });
+
+    if (isLoggedIn) {
+      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.progress)) {
+            applyMergedState(data.progress as VocabCardProgress[]);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [deck.id, initialCards, initialStarredOnly, isLoggedIn, userKey]);
 
   const cardMap = useMemo(
     () => new Map(cards.map((c) => [c.id, c])),
@@ -140,11 +214,33 @@ export function LearnClient({
   }, [activeCard, answerLang, cards, questionKind, roundNumber]);
 
   const persistProgress = useCallback(
-    (cardId: string, patch: Record<string, unknown>) => {
+    (
+      cardId: string,
+      patch: {
+        is_starred?: boolean;
+        learn_status?: LearnStatus;
+        incrementCorrect?: boolean;
+        incrementWrong?: boolean;
+      },
+      localCounts?: { correct_count?: number; wrong_count?: number }
+    ) => {
+      writeLocalCardProgressPatch(userKey, deck.id, cardId, {
+        ...(typeof patch.is_starred === 'boolean'
+          ? { is_starred: patch.is_starred }
+          : {}),
+        ...(patch.learn_status ? { learn_status: patch.learn_status } : {}),
+        ...(typeof localCounts?.correct_count === 'number'
+          ? { correct_count: localCounts.correct_count }
+          : {}),
+        ...(typeof localCounts?.wrong_count === 'number'
+          ? { wrong_count: localCounts.wrong_count }
+          : {}),
+      });
       if (!isLoggedIn) return;
       void fetch('/api/vocab/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           cardId,
           deckId: deck.id,
@@ -152,11 +248,12 @@ export function LearnClient({
         }),
       }).catch(() => {});
     },
-    [deck.id, isLoggedIn]
+    [deck.id, isLoggedIn, userKey]
   );
 
   const toggleStar = useCallback(
     (card: VocabCardWithProgress) => {
+      hasUserActedRef.current = true;
       const nextStar = !card.is_starred;
       setCards((prev) =>
         prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
@@ -174,55 +271,108 @@ export function LearnClient({
   }, []);
 
   const advanceQuestion = useCallback(() => {
+    hasUserActedRef.current = true;
     resetQuestionInputs();
-    if (stepIndex + 1 >= roundCardIds.length) {
+    const nextPhase =
+      stepIndex + 1 >= roundCardIds.length ? 'checkpoint' : 'question';
+    const nextStep =
+      nextPhase === 'checkpoint' ? stepIndex : stepIndex + 1;
+    if (nextPhase === 'checkpoint') {
       setPhase('checkpoint');
     } else {
-      setStepIndex((i) => i + 1);
+      setStepIndex(nextStep);
     }
-  }, [resetQuestionInputs, roundCardIds.length, stepIndex]);
+    saveLearnSnapshot({
+      roundCardIds,
+      stepIndex: nextStep,
+      roundNumber,
+      phase: nextPhase,
+      roundOutcomes,
+      options,
+    });
+  }, [
+    options,
+    resetQuestionInputs,
+    roundCardIds,
+    roundNumber,
+    roundOutcomes,
+    saveLearnSnapshot,
+    stepIndex,
+  ]);
 
   const recordAnswerOutcome = useCallback(
     (card: VocabCardWithProgress, correct: boolean, autoAdvance: boolean) => {
+      hasUserActedRef.current = true;
       playVocabSound(correct ? 'correct' : 'wrong', options.soundEffects);
 
-      const nextStatus = correct ? 'mastered' : 'learning';
+      const nextStatus: LearnStatus = correct ? 'mastered' : 'learning';
+      const nextCorrectCount = card.correct_count + (correct ? 1 : 0);
+      const nextWrongCount = card.wrong_count + (correct ? 0 : 1);
+
       setCards((prev) =>
         prev.map((c) =>
           c.id === card.id
             ? {
                 ...c,
                 learn_status: nextStatus,
-                correct_count: c.correct_count + (correct ? 1 : 0),
-                wrong_count: c.wrong_count + (correct ? 0 : 1),
+                correct_count: nextCorrectCount,
+                wrong_count: nextWrongCount,
               }
             : c
         )
       );
 
-      persistProgress(card.id, {
-        learn_status: nextStatus,
-        incrementCorrect: correct,
-        incrementWrong: !correct,
+      persistProgress(
+        card.id,
+        {
+          learn_status: nextStatus,
+          incrementCorrect: correct,
+          incrementWrong: !correct,
+        },
+        {
+          correct_count: nextCorrectCount,
+          wrong_count: nextWrongCount,
+        }
+      );
+
+      const nextOutcomes: LearnRoundOutcome[] = [
+        ...roundOutcomes,
+        { cardId: card.id, correct },
+      ];
+      setRoundOutcomes(nextOutcomes);
+
+      const nextPhase =
+        stepIndex + 1 >= roundCardIds.length ? 'checkpoint' : 'question';
+      const nextStep =
+        nextPhase === 'checkpoint' ? stepIndex : stepIndex + 1;
+
+      // Save resumed pointer at the NEXT card right away so leaving even before clicking "Tiếp tục" never repeats this card
+      saveLearnSnapshot({
+        roundCardIds,
+        stepIndex: nextStep,
+        roundNumber,
+        phase: nextPhase,
+        roundOutcomes: nextOutcomes,
+        options,
       });
 
-      setRoundOutcomes((prev) => [...prev, { cardId: card.id, correct }]);
-
       if (autoAdvance) {
-        if (stepIndex + 1 >= roundCardIds.length) {
-          resetQuestionInputs();
+        resetQuestionInputs();
+        if (nextPhase === 'checkpoint') {
           setPhase('checkpoint');
         } else {
-          resetQuestionInputs();
-          setStepIndex((i) => i + 1);
+          setStepIndex(nextStep);
         }
       }
     },
     [
-      options.soundEffects,
+      options,
       persistProgress,
       resetQuestionInputs,
-      roundCardIds.length,
+      roundCardIds,
+      roundNumber,
+      roundOutcomes,
+      saveLearnSnapshot,
       stepIndex,
     ]
   );
@@ -266,25 +416,61 @@ export function LearnClient({
 
   const handleOverrideCorrect = useCallback(() => {
     if (!activeCard) return;
+    hasUserActedRef.current = true;
+    const nextCorrectCount = activeCard.correct_count + 1;
     setCards((prev) =>
       prev.map((c) =>
-        c.id === activeCard.id ? { ...c, learn_status: 'mastered' } : c
+        c.id === activeCard.id
+          ? { ...c, learn_status: 'mastered', correct_count: nextCorrectCount }
+          : c
       )
     );
-    setRoundOutcomes((prev) =>
-      prev.map((o, idx) =>
-        idx === prev.length - 1 ? { ...o, correct: true } : o
-      )
+    const updatedOutcomes = roundOutcomes.map((o, idx) =>
+      idx === roundOutcomes.length - 1 ? { ...o, correct: true } : o
     );
-    persistProgress(activeCard.id, {
-      learn_status: 'mastered',
-      incrementCorrect: true,
+    setRoundOutcomes(updatedOutcomes);
+    persistProgress(
+      activeCard.id,
+      {
+        learn_status: 'mastered',
+        incrementCorrect: true,
+      },
+      { correct_count: nextCorrectCount }
+    );
+
+    resetQuestionInputs();
+    const nextPhase =
+      stepIndex + 1 >= roundCardIds.length ? 'checkpoint' : 'question';
+    const nextStep =
+      nextPhase === 'checkpoint' ? stepIndex : stepIndex + 1;
+    if (nextPhase === 'checkpoint') {
+      setPhase('checkpoint');
+    } else {
+      setStepIndex(nextStep);
+    }
+    saveLearnSnapshot({
+      roundCardIds,
+      stepIndex: nextStep,
+      roundNumber,
+      phase: nextPhase,
+      roundOutcomes: updatedOutcomes,
+      options,
     });
-    advanceQuestion();
-  }, [activeCard, advanceQuestion, persistProgress]);
+  }, [
+    activeCard,
+    options,
+    persistProgress,
+    resetQuestionInputs,
+    roundCardIds,
+    roundNumber,
+    roundOutcomes,
+    saveLearnSnapshot,
+    stepIndex,
+  ]);
 
   const startNextRound = useCallback(
     (sourceCards?: VocabCardWithProgress[], overrideOpts?: LearnOptions) => {
+      hasUserActedRef.current = true;
       const targetCards = sourceCards ?? cards;
       const activeOpts = overrideOpts ?? options;
       const nextRound = selectNextLearnRound(targetCards, {
@@ -292,22 +478,37 @@ export function LearnClient({
         starredOnly: activeOpts.starredOnly,
         roundSize: activeOpts.roundSize,
       });
+      const nextRoundIds = nextRound.map((c) => c.id);
+      const nextPhase = nextRoundIds.length > 0 ? 'question' : 'checkpoint';
+      const nextRoundNum = roundNumber + 1;
 
       resetQuestionInputs();
       setRoundOutcomes([]);
       setStepIndex(0);
-      setRoundNumber((r) => r + 1);
-      setRoundCardIds(nextRound.map((c) => c.id));
-      setPhase(nextRound.length > 0 ? 'question' : 'checkpoint');
+      setRoundNumber(nextRoundNum);
+      setRoundCardIds(nextRoundIds);
+      setPhase(nextPhase);
+
+      saveLearnSnapshot({
+        roundCardIds: nextRoundIds,
+        stepIndex: 0,
+        roundNumber: nextRoundNum,
+        phase: nextPhase,
+        roundOutcomes: [],
+        options: activeOpts,
+      });
     },
-    [cards, options, resetQuestionInputs]
+    [cards, options, resetQuestionInputs, roundNumber, saveLearnSnapshot]
   );
 
   const handleRestartLearn = useCallback(async () => {
+    hasUserActedRef.current = true;
+    clearLocalDeckModeProgress(userKey, deck.id, 'learn');
+    clearLearnSession(userKey, deck.id);
     if (isLoggedIn) {
       await fetch(
         `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=learn`,
-        { method: 'DELETE' }
+        { method: 'DELETE', keepalive: true }
       ).catch(() => {});
     }
     const resetCards = cards.map((c) => ({
@@ -317,7 +518,7 @@ export function LearnClient({
     setCards(resetCards);
     setShowOptionsModal(false);
     startNextRound(resetCards, options);
-  }, [cards, deck.id, isLoggedIn, options, startNextRound]);
+  }, [cards, deck.id, isLoggedIn, options, startNextRound, userKey]);
 
   function openOptions() {
     setDraftOptions(options);
@@ -574,9 +775,16 @@ export function LearnClient({
                   className={`flex min-h-[300px] flex-col rounded-2xl border p-5 shadow-lg sm:min-h-[350px] sm:p-6 ${cardSurface}`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                      Thẻ ghi nhớ • Vòng này ({stepIndex + 1}/{roundCardIds.length})
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                        Thẻ ghi nhớ • Vòng này ({stepIndex + 1}/{roundCardIds.length})
+                      </span>
+                      {activeCard.learn_status === 'learning' && (
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-400">
+                          Ôn lại • Chưa nhớ trước đó
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -665,9 +873,16 @@ export function LearnClient({
                 className={`rounded-2xl border p-5 shadow-lg animate-fade-up sm:p-7 ${cardSurface}`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                    {answerLang === 'vi' ? 'Thuật ngữ' : 'Định nghĩa'} • Trắc nghiệm ({stepIndex + 1}/{roundCardIds.length})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                      {answerLang === 'vi' ? 'Thuật ngữ' : 'Định nghĩa'} • Trắc nghiệm ({stepIndex + 1}/{roundCardIds.length})
+                    </span>
+                    {activeCard.learn_status === 'learning' && (
+                      <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-400">
+                        Ôn lại • Chưa nhớ trước đó
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -795,9 +1010,16 @@ export function LearnClient({
                 className={`rounded-2xl border p-5 shadow-lg animate-fade-up sm:p-7 ${cardSurface}`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-70">
-                    Tự luận • Gõ đáp án ({stepIndex + 1}/{roundCardIds.length})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-70">
+                      Tự luận • Gõ đáp án ({stepIndex + 1}/{roundCardIds.length})
+                    </span>
+                    {activeCard.learn_status === 'learning' && (
+                      <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-400">
+                        Ôn lại • Chưa nhớ trước đó
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
