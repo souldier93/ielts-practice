@@ -4,6 +4,10 @@ import {
   extractContextSentence,
   lookupBuiltInMeaning,
 } from './vocab-highlight';
+import {
+  extractMarkedContextualTranslation,
+  parseGoogleTranslatePayload,
+} from './vocab-translate';
 
 describe('vocab-highlight helpers', () => {
   it('cleans surrounding punctuation/whitespace and rejects empty or overly long selections', () => {
@@ -31,5 +35,27 @@ describe('vocab-highlight helpers', () => {
     expect(lookupBuiltInMeaning('inundates')?.definition).toContain('ngập');
     expect(lookupBuiltInMeaning('Decision Fatigue')?.definition).toContain('mệt mỏi');
     expect(lookupBuiltInMeaning('unknown-nonexistent-xyz')).toBeNull();
+  });
+
+  it('extracts contextual meaning from bracketed translated sentence and parses dictionary senses', () => {
+    expect(
+      extractMarkedContextualTranslation(
+        'những bậc đá có "bờ" có thể dùng làm nơi chứa lũ',
+        false
+      )
+    ).toBe('bờ');
+    expect(
+      extractMarkedContextualTranslation(
+        'trong khi các kết nối «nổi bật» giữ tỷ lệ tín hiệu rõ hơn',
+        true
+      )
+    ).toBe('nổi bật');
+
+    const parsed = parseGoogleTranslatePayload([
+      [['lật ngược giả định đó', 'overturned that assumption']],
+      [['verb', ['lật ngược', 'đảo ngược', 'bác bỏ']]],
+    ]);
+    expect(parsed.translation).toBe('lật ngược giả định đó');
+    expect(parsed.alternatives).toEqual(['lật ngược', 'đảo ngược', 'bác bỏ']);
   });
 });

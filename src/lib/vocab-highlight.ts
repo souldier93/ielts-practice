@@ -7,6 +7,9 @@ export interface MarkedPhraseItem {
   definition: string;
   phonetic: string;
   example: string;
+  contextTranslation?: string;
+  alternatives?: string[];
+  translating?: boolean;
   sourceLabel: string;
   sourcePath: string;
   createdAt: string;
