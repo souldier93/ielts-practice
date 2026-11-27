@@ -5,6 +5,7 @@ import type {
   LearnStatus,
   VocabCardProgress,
   VocabCardWithProgress,
+  VocabDeckSummary,
 } from './vocab-types';
 
 const PROGRESS_PREFIX = 'ielts_vocab_progress_v1';
@@ -567,4 +568,132 @@ export function computeLearnResumeState(
     phase: nextRound.length > 0 ? 'question' : 'checkpoint',
     roundOutcomes: [],
   };
+}
+
+/**
+ * Tallies per-deck progress counts from a localStorage store so guest users (and fast
+ * client-side navigations before DB fetches settle) see accurate `%` progress bars on `/vocab`.
+ */
+export function computeLocalDeckStats(
+  localStore: LocalDeckProgressStore | null,
+  cardCount: number
+): {
+  starredCount: number;
+  knownCount: number;
+  masteredCount: number;
+  learnedCount: number;
+  learningCount: number;
+  latestUpdatedAt: number;
+} {
+  let starredCount = 0;
+  let knownCount = 0;
+  let masteredCount = 0;
+  let learnedCount = 0;
+  let learningCount = 0;
+  let latestUpdatedAt = 0;
+
+  if (localStore?.cards) {
+    for (const entry of Object.values(localStore.cards)) {
+      if (!entry) continue;
+      if (entry.updatedAt > latestUpdatedAt) latestUpdatedAt = entry.updatedAt;
+      const isKnown = entry.flashcard_status === 'known';
+      const isMastered = entry.learn_status === 'mastered';
+      const isLearned = isKnown || isMastered;
+      const isLearning =
+        !isLearned &&
+        (entry.flashcard_status === 'learning' || entry.learn_status === 'learning');
+
+      if (entry.is_starred) starredCount++;
+      if (isKnown) knownCount++;
+      if (isMastered) masteredCount++;
+      if (isLearned) learnedCount++;
+      if (isLearning) learningCount++;
+    }
+  }
+
+  const cap = Math.max(0, cardCount);
+  return {
+    starredCount: Math.min(cap, starredCount),
+    knownCount: Math.min(cap, knownCount),
+    masteredCount: Math.min(cap, masteredCount),
+    learnedCount: Math.min(cap, learnedCount),
+    learningCount: Math.min(cap, learningCount),
+    latestUpdatedAt,
+  };
+}
+
+/**
+ * Merges `/vocab` deck summaries with localStorage progress overrides.
+ * - For guests (`isLoggedIn = false`), localStorage is the source of truth so `%` progress persists!
+ * - For logged-in users, DB stats from `GET /api/vocab/decks` are authoritative; local stats fill in
+ *   instantly before the fresh DB response arrives (or within a short grace window after a fast click).
+ */
+export function mergeDeckSummariesWithLocalProgress(
+  decks: VocabDeckSummary[],
+  localStoresByDeckId: Record<string, LocalDeckProgressStore | null>,
+  opts: { isLoggedIn: boolean; fromFreshRemote: boolean; nowMs?: number }
+): VocabDeckSummary[] {
+  const now = opts.nowMs ?? Date.now();
+
+  return decks.map((deck) => {
+    const localStore = localStoresByDeckId[deck.id] ?? null;
+    const local = computeLocalDeckStats(localStore, deck.cardCount);
+    const dbLearned =
+      deck.learnedCount ?? Math.max(deck.masteredCount, deck.knownCount);
+    const dbLearning = deck.learningCount ?? 0;
+
+    if (!opts.isLoggedIn) {
+      return {
+        ...deck,
+        starredCount: local.starredCount,
+        knownCount: local.knownCount,
+        masteredCount: local.masteredCount,
+        learnedCount: local.learnedCount,
+        learningCount: local.learningCount,
+      };
+    }
+
+    // Logged-in user: if we have fresh DB stats and no very recent (< 4s) local write ahead of DB, trust DB
+    const hasFreshLocalWrite =
+      local.latestUpdatedAt > 0 && now - local.latestUpdatedAt < 4000;
+    if (opts.fromFreshRemote && !hasFreshLocalWrite) {
+      return {
+        ...deck,
+        learnedCount: dbLearned,
+        learningCount: dbLearning,
+      };
+    }
+
+    // Before fresh DB settles (or within 4s grace window of an in-flight write), honor local resets or newer progress
+    const recentLearnReset =
+      Boolean(localStore?.learnResetAt) &&
+      localStore!.learnResetAt! >= local.latestUpdatedAt;
+    const recentFcReset =
+      Boolean(localStore?.flashcardsResetAt) &&
+      localStore!.flashcardsResetAt! >= local.latestUpdatedAt;
+
+    const mergedMastered = recentLearnReset
+      ? local.masteredCount
+      : Math.max(deck.masteredCount, local.masteredCount);
+    const mergedKnown = recentFcReset
+      ? local.knownCount
+      : Math.max(deck.knownCount, local.knownCount);
+    const mergedLearned =
+      recentLearnReset && recentFcReset
+        ? local.learnedCount
+        : Math.max(dbLearned, local.learnedCount, mergedMastered, mergedKnown);
+    const mergedLearning = Math.min(
+      Math.max(0, deck.cardCount - mergedLearned),
+      Math.max(dbLearning, local.learningCount)
+    );
+
+    return {
+      ...deck,
+      starredCount: Math.max(deck.starredCount, local.starredCount),
+      knownCount: mergedKnown,
+      masteredCount: mergedMastered,
+      learnedCount: mergedLearned,
+      learningCount: mergedLearning,
+    };
+  });
 }

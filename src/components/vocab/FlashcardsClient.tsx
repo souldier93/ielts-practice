@@ -700,20 +700,53 @@ export function FlashcardsClient({
 
         {!isCompleted && activeCard ? (
           <>
-            {/* Đang học / Đã biết Counters above card */}
+            {/* Đang học / Đã biết Counters + Live % Progress Bar above card */}
             {trackProgress && (
-              <div className="mb-3 flex items-center justify-between text-xs font-bold sm:text-sm">
-                <div className="flex items-center gap-2 text-amber-500">
-                  <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-amber-500/60 bg-amber-500/15 px-2 py-0.5 text-xs">
-                    {learningCount}
+              <div className="mb-3 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold sm:text-sm">
+                  <div className="flex items-center gap-2 text-amber-500">
+                    <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-amber-500/60 bg-amber-500/15 px-2 py-0.5 text-xs">
+                      {learningCount}
+                    </span>
+                    <span>Đang học</span>
+                  </div>
+                  <span className="text-xs font-semibold opacity-80">
+                    {queueCards.length > 0
+                      ? `${Math.round((knownCount / queueCards.length) * 100)}% đã biết`
+                      : '0%'}
                   </span>
-                  <span>Đang học</span>
+                  <div className="flex items-center gap-2 text-emerald-500">
+                    <span>Đã biết</span>
+                    <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-emerald-500/60 bg-emerald-500/15 px-2 py-0.5 text-xs">
+                      {knownCount}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 text-emerald-500">
-                  <span>Đã biết</span>
-                  <span className="inline-flex min-w-7 items-center justify-center rounded-full border border-emerald-500/60 bg-emerald-500/15 px-2 py-0.5 text-xs">
-                    {knownCount}
-                  </span>
+                <div
+                  className={`flex h-2 w-full overflow-hidden rounded-full ${
+                    darkStudyTheme ? 'bg-slate-700/80' : 'bg-slate-200'
+                  }`}
+                >
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{
+                      width: `${
+                        queueCards.length > 0
+                          ? (knownCount / queueCards.length) * 100
+                          : 0
+                      }%`,
+                    }}
+                  />
+                  <div
+                    className="h-full bg-amber-400 transition-all duration-300"
+                    style={{
+                      width: `${
+                        queueCards.length > 0
+                          ? (learningCount / queueCards.length) * 100
+                          : 0
+                      }%`,
+                    }}
+                  />
                 </div>
               </div>
             )}

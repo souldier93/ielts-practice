@@ -12,35 +12,76 @@ import {
   Star,
   Upload,
 } from 'lucide-react';
+import {
+  getVocabStorageUserKey,
+  mergeDeckSummariesWithLocalProgress,
+  readLocalDeckProgress,
+  type LocalDeckProgressStore,
+} from '@/lib/vocab-session';
 import { VocabImportForm } from './VocabImportForm';
 import type { VocabDeckSummary } from '@/lib/vocab-types';
 
 interface VocabHubClientProps {
   decks: VocabDeckSummary[];
   isLoggedIn: boolean;
+  userId?: string | null;
 }
 
-export function VocabHubClient({ decks, isLoggedIn }: VocabHubClientProps) {
+export function VocabHubClient({
+  decks,
+  isLoggedIn,
+  userId = null,
+}: VocabHubClientProps) {
   const router = useRouter();
+  const userKey = getVocabStorageUserKey(userId);
   const [deckList, setDeckList] = useState<VocabDeckSummary[]>(decks);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  // Sync fresh deck mastery stats on mount so navigating back from Learn/Flashcards never shows stale percentages
+  // Sync deck `%` progress bars on mount from localStorage (supports guests + fast navigation) and fresh DB
   useEffect(() => {
-    if (!isLoggedIn) return;
     let cancelled = false;
-    void fetch('/api/vocab/decks', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && Array.isArray(data?.decks) && data.decks.length > 0) {
-          setDeckList(data.decks as VocabDeckSummary[]);
-        }
-      })
-      .catch(() => {});
+
+    const readStoresForDecks = (targetDecks: VocabDeckSummary[]) => {
+      const map: Record<string, LocalDeckProgressStore | null> = {};
+      for (const d of targetDecks) {
+        map[d.id] = readLocalDeckProgress(userKey, d.id);
+      }
+      return map;
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      setDeckList(
+        mergeDeckSummariesWithLocalProgress(decks, readStoresForDecks(decks), {
+          isLoggedIn,
+          fromFreshRemote: false,
+        })
+      );
+    });
+
+    if (isLoggedIn) {
+      void fetch('/api/vocab/decks', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!cancelled && Array.isArray(data?.decks) && data.decks.length > 0) {
+            const remoteDecks = data.decks as VocabDeckSummary[];
+            setDeckList(
+              mergeDeckSummariesWithLocalProgress(
+                remoteDecks,
+                readStoresForDecks(remoteDecks),
+                { isLoggedIn: true, fromFreshRemote: true }
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
       cancelled = true;
+      window.cancelAnimationFrame(frame);
     };
-  }, [isLoggedIn]);
+  }, [decks, isLoggedIn, userKey]);
 
   const userDecks = deckList.filter((d) => !d.is_system);
   const systemDecks = deckList.filter((d) => d.is_system);
@@ -157,9 +198,19 @@ export function VocabHubClient({ decks, isLoggedIn }: VocabHubClientProps) {
 }
 
 function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
+  const learnedCount =
+    deck.learnedCount ?? Math.max(deck.masteredCount, deck.knownCount);
+  const learningCount = deck.learningCount ?? 0;
   const masteryPct =
     deck.cardCount > 0
-      ? Math.round((deck.masteredCount / deck.cardCount) * 100)
+      ? Math.round((learnedCount / deck.cardCount) * 100)
+      : 0;
+  const learningPct =
+    deck.cardCount > 0
+      ? Math.min(
+          100 - masteryPct,
+          Math.round((learningCount / deck.cardCount) * 100)
+        )
       : 0;
 
   return (
@@ -194,19 +245,29 @@ function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
           )}
         </Link>
 
-        {/* Progress Bar */}
+        {/* Progress Bar (Đã thuộc/biết + Đang học) */}
         <div className="mt-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Tiến trình Học: {masteryPct}%</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600">
             <span>
-              Đã thuộc {deck.masteredCount}/{deck.cardCount}
+              Tiến trình Học:{' '}
+              <strong className="text-emerald-700">{masteryPct}%</strong>
+            </span>
+            <span>
+              Đã biết {learnedCount}/{deck.cardCount}
+              {learningCount > 0 ? ` • Đang học ${learningCount}` : ''}
             </span>
           </div>
-          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
             <div
-              className="h-full rounded-full bg-emerald-600 transition-all"
+              className="h-full bg-emerald-600 transition-all duration-300"
               style={{ width: `${masteryPct}%` }}
             />
+            {learningPct > 0 && (
+              <div
+                className="h-full bg-amber-400 transition-all duration-300"
+                style={{ width: `${learningPct}%` }}
+              />
+            )}
           </div>
         </div>
       </div>

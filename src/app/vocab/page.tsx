@@ -13,7 +13,11 @@ async function VocabHubContent() {
     <div className="flex min-h-dvh flex-col bg-slate-50">
       <AppHeader userEmail={user?.email} activeSkill="vocab" />
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
-        <VocabHubClient decks={decks} isLoggedIn={Boolean(user)} />
+        <VocabHubClient
+          decks={decks}
+          isLoggedIn={Boolean(user)}
+          userId={user?.id ?? null}
+        />
       </main>
     </div>
   );

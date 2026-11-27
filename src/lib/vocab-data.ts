@@ -79,28 +79,53 @@ export async function getVocabDecksForUser(
 
     const statsMap = new Map<
       string,
-      { starred: number; known: number; mastered: number }
+      {
+        starred: number;
+        known: number;
+        mastered: number;
+        learned: number;
+        learning: number;
+      }
     >();
     for (const row of progressRows ?? []) {
       const cur = statsMap.get(row.deck_id) ?? {
         starred: 0,
         known: 0,
         mastered: 0,
+        learned: 0,
+        learning: 0,
       };
+      const isKnown = row.flashcard_status === 'known';
+      const isMastered = row.learn_status === 'mastered';
+      const isLearned = isKnown || isMastered;
+      const isLearning =
+        !isLearned &&
+        (row.flashcard_status === 'learning' || row.learn_status === 'learning');
+
       if (row.is_starred) cur.starred++;
-      if (row.flashcard_status === 'known') cur.known++;
-      if (row.learn_status === 'mastered') cur.mastered++;
+      if (isKnown) cur.known++;
+      if (isMastered) cur.mastered++;
+      if (isLearned) cur.learned++;
+      if (isLearning) cur.learning++;
       statsMap.set(row.deck_id, cur);
     }
 
     return (decks as VocabDeck[]).map((deck) => {
-      const s = statsMap.get(deck.id) ?? { starred: 0, known: 0, mastered: 0 };
+      const s = statsMap.get(deck.id) ?? {
+        starred: 0,
+        known: 0,
+        mastered: 0,
+        learned: 0,
+        learning: 0,
+      };
       return {
         ...deck,
         cardCount: cardCountMap.get(deck.id) ?? 0,
         starredCount: s.starred,
         knownCount: s.known,
         masteredCount: s.mastered,
+        learnedCount: s.learned,
+        learningCount: s.learning,
       };
     });
   } catch {

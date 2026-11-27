@@ -106,6 +106,21 @@ export function VocabDeckDetailClient({
   const learnMasteredCount = cards.filter(
     (c) => c.learn_status === 'mastered'
   ).length;
+  const learningOnlyCount = cards.filter(
+    (c) =>
+      (c.flashcard_status === 'learning' || c.learn_status === 'learning') &&
+      c.flashcard_status !== 'known' &&
+      c.learn_status !== 'mastered'
+  ).length;
+  const deckProgressPct =
+    cards.length > 0 ? Math.round((knownCount / cards.length) * 100) : 0;
+  const deckLearningPct =
+    cards.length > 0
+      ? Math.min(
+          100 - deckProgressPct,
+          Math.round((learningOnlyCount / cards.length) * 100)
+        )
+      : 0;
 
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -323,6 +338,34 @@ export function VocabDeckDetailClient({
               <p className="mt-1.5 max-w-2xl text-sm text-slate-600">
                 {deck.description}
               </p>
+            )}
+
+            {/* Synchronized Deck Progress Bar */}
+            {cards.length > 0 && (
+              <div className="mt-4 max-w-md">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600">
+                  <span>
+                    Tiến độ bộ từ:{' '}
+                    <strong className="text-emerald-700">{deckProgressPct}%</strong>
+                  </span>
+                  <span>
+                    Đã biết {knownCount}/{cards.length}
+                    {learningOnlyCount > 0 ? ` • Đang học ${learningOnlyCount}` : ''}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full bg-emerald-600 transition-all duration-300"
+                    style={{ width: `${deckProgressPct}%` }}
+                  />
+                  {deckLearningPct > 0 && (
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-300"
+                      style={{ width: `${deckLearningPct}%` }}
+                    />
+                  )}
+                </div>
+              </div>
             )}
           </div>
 

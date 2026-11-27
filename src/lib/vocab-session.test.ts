@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   computeFlashcardResumeState,
   computeLearnResumeState,
+  mergeDeckSummariesWithLocalProgress,
   mergeRemoteAndLocalCardProgress,
 } from './vocab-session';
 import { DEFAULT_LEARN_OPTIONS } from './vocab-utils';
-import type { VocabCardWithProgress } from './vocab-types';
+import type { VocabCardWithProgress, VocabDeckSummary } from './vocab-types';
 
 function makeCard(
   id: string,
@@ -195,5 +196,71 @@ describe('mergeRemoteAndLocalCardProgress', () => {
     expect(merged[1].flashcard_status).toBe('known');
     expect(merged[1].learn_status).toBe('mastered');
     expect(merged[1].is_starred).toBe(true);
+  });
+});
+
+describe('mergeDeckSummariesWithLocalProgress', () => {
+  const sampleDeck: VocabDeckSummary = {
+    id: 'deck-1',
+    user_id: null,
+    slug: 'ielts-unit-1',
+    title: 'IELTS Unit 1',
+    description: '',
+    source_lang: 'en',
+    target_lang: 'vi',
+    is_system: true,
+    cardCount: 10,
+    starredCount: 0,
+    knownCount: 0,
+    masteredCount: 0,
+  };
+
+  it('computes accurate guest % progress from localStorage for both Learn (Đã biết/Không biết) and Flashcards', () => {
+    const now = Date.now();
+    const result = mergeDeckSummariesWithLocalProgress(
+      [sampleDeck],
+      {
+        'deck-1': {
+          cards: {
+            c1: { learn_status: 'mastered', updatedAt: now },
+            c2: { flashcard_status: 'known', updatedAt: now },
+            c3: { learn_status: 'learning', is_starred: true, updatedAt: now },
+          },
+        },
+      },
+      { isLoggedIn: false, fromFreshRemote: false, nowMs: now }
+    );
+
+    expect(result[0].masteredCount).toBe(1);
+    expect(result[0].knownCount).toBe(1);
+    expect(result[0].learnedCount).toBe(2); // 20%
+    expect(result[0].learningCount).toBe(1); // 10%
+    expect(result[0].starredCount).toBe(1);
+  });
+
+  it('trusts fresh remote DB counts for logged-in users after local write grace window expires', () => {
+    const now = Date.now();
+    const remoteDeck: VocabDeckSummary = {
+      ...sampleDeck,
+      masteredCount: 4,
+      knownCount: 3,
+      learnedCount: 5,
+      learningCount: 2,
+    };
+
+    const result = mergeDeckSummariesWithLocalProgress(
+      [remoteDeck],
+      {
+        'deck-1': {
+          cards: {
+            c1: { learn_status: 'mastered', updatedAt: now - 60_000 },
+          },
+        },
+      },
+      { isLoggedIn: true, fromFreshRemote: true, nowMs: now }
+    );
+
+    expect(result[0].learnedCount).toBe(5);
+    expect(result[0].learningCount).toBe(2);
   });
 });

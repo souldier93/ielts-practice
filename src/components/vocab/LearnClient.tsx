@@ -191,9 +191,21 @@ export function LearnClient({
     [eligiblePool]
   );
 
+  const learningCount = useMemo(
+    () => eligiblePool.filter((c) => c.learn_status === 'learning').length,
+    [eligiblePool]
+  );
+
   const totalPoolCount = eligiblePool.length;
   const overallPercent =
     totalPoolCount > 0 ? Math.round((masteredCount / totalPoolCount) * 100) : 0;
+  const learningPercent =
+    totalPoolCount > 0
+      ? Math.min(
+          100 - overallPercent,
+          Math.round((learningCount / totalPoolCount) * 100)
+        )
+      : 0;
 
   const activeCard =
     phase === 'question' ? cardMap.get(roundCardIds[stepIndex]) ?? null : null;
@@ -592,6 +604,8 @@ export function LearnClient({
   );
   const progressFraction =
     totalPoolCount > 0 ? masteredCount / totalPoolCount : 0;
+  const reviewedFraction =
+    totalPoolCount > 0 ? (masteredCount + learningCount) / totalPoolCount : 0;
 
   const bgPage = darkStudyTheme
     ? 'bg-[#0a092d] text-slate-100'
@@ -726,46 +740,82 @@ export function LearnClient({
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6 sm:px-6">
         {phase === 'question' && activeCard ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center">
-            {/* Segmented Progress Bar (Matching Screenshot 2) */}
-            <div className="mb-6 flex items-center gap-2">
-              <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-2 text-xs font-extrabold text-white">
-                {masteredCount}
-              </span>
-              <div className="grid flex-1 gap-1.5" style={{ gridTemplateColumns: `repeat(${totalSegments}, minmax(0, 1fr))` }}>
-                {Array.from({ length: totalSegments }).map((_, segIdx) => {
-                  const segStart = segIdx / totalSegments;
-                  const segEnd = (segIdx + 1) / totalSegments;
-                  const fillPct = Math.max(
-                    0,
-                    Math.min(
-                      100,
-                      ((progressFraction - segStart) / (segEnd - segStart)) * 100
-                    )
-                  );
-                  return (
-                    <div
-                      key={segIdx}
-                      className={`h-2.5 overflow-hidden rounded-full ${
-                        darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
-                      }`}
-                    >
+            {/* Segmented Progress Bar with Mastered (green) + Learning (amber) + live % */}
+            <div className="mb-6 space-y-2">
+              <div className="flex items-center gap-2">
+                <span
+                  title="Số từ đã thuộc / đã biết"
+                  className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-2 text-xs font-extrabold text-white"
+                >
+                  {masteredCount}
+                </span>
+                <div
+                  className="grid flex-1 gap-1.5"
+                  style={{
+                    gridTemplateColumns: `repeat(${totalSegments}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {Array.from({ length: totalSegments }).map((_, segIdx) => {
+                    const segStart = segIdx / totalSegments;
+                    const segEnd = (segIdx + 1) / totalSegments;
+                    const segSpan = segEnd - segStart;
+                    const masteredFillPct = Math.max(
+                      0,
+                      Math.min(100, ((progressFraction - segStart) / segSpan) * 100)
+                    );
+                    const totalFillPct = Math.max(
+                      masteredFillPct,
+                      Math.min(100, ((reviewedFraction - segStart) / segSpan) * 100)
+                    );
+                    const learningFillPct = Math.max(
+                      0,
+                      totalFillPct - masteredFillPct
+                    );
+
+                    return (
                       <div
-                        className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                        style={{ width: `${fillPct}%` }}
-                      />
-                    </div>
-                  );
-                })}
+                        key={segIdx}
+                        className={`flex h-2.5 overflow-hidden rounded-full ${
+                          darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
+                        }`}
+                      >
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${masteredFillPct}%` }}
+                        />
+                        {learningFillPct > 0 && (
+                          <div
+                            className="h-full bg-amber-400 transition-all duration-300"
+                            style={{ width: `${learningFillPct}%` }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <span
+                  className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
+                    darkStudyTheme
+                      ? 'bg-slate-700 text-slate-200'
+                      : 'bg-slate-200 text-slate-800'
+                  }`}
+                >
+                  {totalPoolCount}
+                </span>
               </div>
-              <span
-                className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
-                  darkStudyTheme
-                    ? 'bg-slate-700 text-slate-200'
-                    : 'bg-slate-200 text-slate-800'
-                }`}
-              >
-                {totalPoolCount}
-              </span>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs font-semibold">
+                <span className="opacity-85">
+                  Tiến độ:{' '}
+                  <strong className="text-emerald-400">{overallPercent}%</strong>{' '}
+                  (Đã biết {masteredCount}/{totalPoolCount})
+                </span>
+                {learningCount > 0 && (
+                  <span className="text-amber-400">
+                    Chưa nhớ: {learningCount} từ
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* TYPE 1: Flashcard inside Learn (Exact Screenshot 2) */}
@@ -1164,14 +1214,20 @@ export function LearnClient({
 
                   <div className="mt-2 flex items-center gap-3">
                     <div
-                      className={`relative h-3 flex-1 overflow-hidden rounded-full ${
+                      className={`relative flex h-3 flex-1 overflow-hidden rounded-full ${
                         darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
                       }`}
                     >
                       <div
-                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        className="h-full bg-emerald-500 transition-all duration-300"
                         style={{ width: `${overallPercent}%` }}
                       />
+                      {learningPercent > 0 && (
+                        <div
+                          className="h-full bg-amber-400 transition-all duration-300"
+                          style={{ width: `${learningPercent}%` }}
+                        />
+                      )}
                     </div>
                     <span
                       className={`inline-flex h-7 min-w-8 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
@@ -1184,10 +1240,17 @@ export function LearnClient({
                     </span>
                   </div>
 
-                  <div className="mt-1.5 flex items-center justify-between text-xs font-bold">
-                    <span className="text-emerald-400">
-                      Đúng ({masteredCount})
-                    </span>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                    <div className="flex items-center gap-3">
+                      <span className="text-emerald-400">
+                        Đã biết ({masteredCount})
+                      </span>
+                      {learningCount > 0 && (
+                        <span className="text-amber-400">
+                          Chưa nhớ ({learningCount})
+                        </span>
+                      )}
+                    </div>
                     <span className="opacity-70">Tổng số câu hỏi</span>
                   </div>
                 </div>

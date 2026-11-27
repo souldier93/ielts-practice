@@ -10,7 +10,10 @@ export async function GET() {
     ? (await supabase.auth.getUser()).data.user
     : null;
   const decks = await getVocabDecksForUser(user?.id ?? null);
-  return NextResponse.json({ decks });
+  return NextResponse.json(
+    { decks },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }
 
 export async function POST(request: NextRequest) {

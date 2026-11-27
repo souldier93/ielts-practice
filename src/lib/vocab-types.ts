@@ -49,6 +49,8 @@ export interface VocabDeckSummary extends VocabDeck {
   starredCount: number;
   knownCount: number;
   masteredCount: number;
+  learnedCount?: number;
+  learningCount?: number;
 }
 
 export interface LearnOptions {
