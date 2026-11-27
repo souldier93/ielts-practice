@@ -569,7 +569,7 @@ export function LearnClient({
 
             {/* TYPE 1: Flashcard inside Learn (Exact Screenshot 2) */}
             {questionKind === 'flashcard' && (
-              <div className="space-y-5">
+              <div key={`fc-${activeCard.id}-${stepIndex}`} className="space-y-5 animate-fade-up">
                 <div
                   className={`flex min-h-[300px] flex-col rounded-2xl border p-5 shadow-lg sm:min-h-[350px] sm:p-6 ${cardSurface}`}
                 >
@@ -660,7 +660,10 @@ export function LearnClient({
 
             {/* TYPE 2: Multiple Choice (Trắc nghiệm) */}
             {questionKind === 'multiple_choice' && (
-              <div className={`rounded-2xl border p-5 shadow-lg sm:p-7 ${cardSurface}`}>
+              <div
+                key={`mc-${activeCard.id}-${stepIndex}`}
+                className={`rounded-2xl border p-5 shadow-lg animate-fade-up sm:p-7 ${cardSurface}`}
+              >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider opacity-70">
                     {answerLang === 'vi' ? 'Thuật ngữ' : 'Định nghĩa'} • Trắc nghiệm ({stepIndex + 1}/{roundCardIds.length})
@@ -787,7 +790,10 @@ export function LearnClient({
 
             {/* TYPE 3: Written (Tự luận) */}
             {questionKind === 'written' && (
-              <div className={`rounded-2xl border p-5 shadow-lg sm:p-7 ${cardSurface}`}>
+              <div
+                key={`wr-${activeCard.id}-${stepIndex}`}
+                className={`rounded-2xl border p-5 shadow-lg animate-fade-up sm:p-7 ${cardSurface}`}
+              >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider opacity-70">
                     Tự luận • Gõ đáp án ({stepIndex + 1}/{roundCardIds.length})
@@ -1085,7 +1091,7 @@ export function LearnClient({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
         >
           <div
-            className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl ${
+            className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl animate-modal-in ${
               darkStudyTheme
                 ? 'border-white/15 bg-[#1b213b] text-white'
                 : 'border-slate-200 bg-white text-slate-900'

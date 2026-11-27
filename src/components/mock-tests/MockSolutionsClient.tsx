@@ -331,6 +331,9 @@ export function MockSolutionsClient({
                 ? 'Đối chiếu bài làm của bạn với đáp án chuẩn, quy đổi Band IELTS Academic, bảng paraphrase và lưu nhanh từ vựng hay.'
                 : 'Chế độ xem giải đề tham khảo đầy đủ 40 câu Listening, 40 câu Reading và bài mẫu Band 8.0 Writing Task 1 & 2.'}
             </p>
+            <p className="mt-2 text-xs font-medium text-teal-800">
+              💡 Mẹo: Bôi đen bất kỳ từ hoặc cụm từ tiếng Anh nào trong bài đọc, transcript hoặc bài mẫu để đánh dấu và lưu vào kho Từ vựng.
+            </p>
           </div>
 
           {result && (

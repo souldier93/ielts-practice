@@ -36,9 +36,9 @@ export default async function HomePage() {
 
       <main className="flex-1">
         {/* Hero Section */}
-        <section className="border-b border-slate-200 bg-white">
+        <section className="hero-mesh border-b border-slate-200">
           <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-16">
-            <div className="max-w-3xl">
+            <div className="max-w-3xl animate-fade-up">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800 ring-1 ring-teal-200">
                 IELTS Academic • Luyện đủ 4 kỹ năng
               </span>
@@ -123,7 +123,7 @@ export default async function HomePage() {
           </div>
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            {ALL_SKILLS.map((skill) => {
+            {ALL_SKILLS.map((skill, idx) => {
               const sample = sampleExercises.find((ex) => ex.skill === skill);
               if (!sample) return null;
               const meta = SKILL_META[skill];
@@ -131,7 +131,7 @@ export default async function HomePage() {
               return (
                 <article
                   key={sample.id}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-teal-300"
+                  className={`card-interactive animate-fade-up stagger-${idx + 1} flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs hover:border-teal-300`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">

@@ -81,7 +81,7 @@ export default async function DashboardPage() {
         {continueTargetExercise && (
           <section
             aria-labelledby="continue-learning-heading"
-            className="rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-900 via-teal-800 to-slate-900 p-5 text-white shadow-sm sm:p-7"
+            className="cta-gradient-animated animate-fade-up rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-900 via-teal-800 to-slate-900 p-5 text-white shadow-sm sm:p-7"
           >
             <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
               <div className="space-y-2">
@@ -140,7 +140,7 @@ export default async function DashboardPage() {
           </div>
 
           <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {ALL_SKILLS.map((skill) => {
+            {ALL_SKILLS.map((skill, idx) => {
               const meta = SKILL_META[skill];
               const Icon = SKILL_ICON[skill];
               const skillExercises = exercises.filter((ex) => ex.skill === skill);
@@ -158,7 +158,7 @@ export default async function DashboardPage() {
                 <Link
                   key={skill}
                   href={`/skills/${skill}`}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-teal-400 hover:shadow-sm"
+                  className={`card-interactive animate-fade-up stagger-${idx + 1} group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs hover:border-teal-400`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">

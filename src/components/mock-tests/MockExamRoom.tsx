@@ -1017,7 +1017,7 @@ export function MockExamRoom({
           aria-labelledby="mock-confirm-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl animate-modal-in">
             <h2 id="mock-confirm-title" className="text-lg font-bold text-slate-900">
               {showConfirmModal === 'submit'
                 ? 'Xác nhận nộp toàn bộ Full Test?'

@@ -454,14 +454,18 @@ export function FlashcardsClient({
               </div>
             )}
 
-            {/* Main Interactive Flashcard */}
-            <div
-              className={`relative flex min-h-[340px] flex-col overflow-hidden rounded-2xl border shadow-lg transition sm:min-h-[410px] ${cardSurface}`}
-            >
-              {/* Card Top Action Strip */}
-              <div className="flex items-center justify-between px-5 pt-4">
-                <div>
-                  {!isFlipped ? (
+            {/* Main Interactive 3D Flip Flashcard */}
+            <div key={`${activeCard.id}-${currentIndex}`} className="flashcard-scene animate-fade-up">
+              <div
+                className={`flashcard-inner min-h-[340px] sm:min-h-[410px] ${
+                  isFlipped ? 'is-flipped' : ''
+                }`}
+              >
+                {/* FRONT FACE */}
+                <div
+                  className={`flashcard-face absolute inset-0 flex flex-col overflow-hidden rounded-2xl border shadow-lg ${cardSurface}`}
+                >
+                  <div className="flex items-center justify-between px-5 pt-4">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -481,69 +485,60 @@ export function FlashcardsClient({
                           : 'Hiển thị gợi ý'}
                       </span>
                     </button>
-                  ) : (
-                    <span className="text-xs font-bold uppercase tracking-wider text-teal-400">
-                      {frontLang === 'en' ? 'Định nghĩa' : 'Thuật ngữ Tiếng Anh'}
-                    </span>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleStar(activeCard);
+                        }}
+                        aria-pressed={activeCard.is_starred}
+                        aria-label={
+                          activeCard.is_starred
+                            ? 'Bỏ đánh dấu sao thuật ngữ này'
+                            : 'Đánh dấu sao thuật ngữ này'
+                        }
+                        className={`rounded-lg p-2 transition ${
+                          activeCard.is_starred
+                            ? 'text-amber-400 animate-star-pop'
+                            : darkStudyTheme
+                            ? 'text-slate-300 hover:bg-white/10'
+                            : 'text-slate-400 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Star
+                          className={`h-5 w-5 ${
+                            activeCard.is_starred ? 'fill-amber-400' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          speakVocabText(activeCard.term, 'en-US');
+                        }}
+                        aria-label={`Nghe phát âm ${activeCard.term}`}
+                        className={`rounded-lg p-2 transition ${
+                          darkStudyTheme
+                            ? 'text-slate-200 hover:bg-white/10'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Volume2 className="h-5 w-5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleStar(activeCard);
-                    }}
-                    aria-pressed={activeCard.is_starred}
-                    aria-label={
-                      activeCard.is_starred
-                        ? 'Bỏ đánh dấu sao thuật ngữ này'
-                        : 'Đánh dấu sao thuật ngữ này'
-                    }
-                    className={`rounded-lg p-2 transition ${
-                      activeCard.is_starred
-                        ? 'text-amber-400'
-                        : darkStudyTheme
-                        ? 'text-slate-300 hover:bg-white/10'
-                        : 'text-slate-400 hover:bg-slate-100'
-                    }`}
+                    onClick={() => setIsFlipped((f) => !f)}
+                    aria-label="Lật thẻ ghi nhớ"
+                    className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
                   >
-                    <Star
-                      className={`h-5 w-5 ${
-                        activeCard.is_starred ? 'fill-amber-400' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      speakVocabText(activeCard.term, 'en-US');
-                    }}
-                    aria-label={`Nghe phát âm ${activeCard.term}`}
-                    className={`rounded-lg p-2 transition ${
-                      darkStudyTheme
-                        ? 'text-slate-200 hover:bg-white/10'
-                        : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Volume2 className="h-5 w-5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Card Center Clickable Flip Area */}
-              <button
-                type="button"
-                onClick={() => setIsFlipped((f) => !f)}
-                aria-label="Lật thẻ ghi nhớ"
-                className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
-              >
-                {!isFlipped ? (
-                  <>
                     <span className="text-3xl font-bold tracking-tight sm:text-4xl">
                       {frontText}
                     </span>
@@ -552,9 +547,86 @@ export function FlashcardsClient({
                         {activeCard.phonetic}
                       </span>
                     )}
-                  </>
-                ) : (
-                  <>
+                  </button>
+
+                  <div
+                    className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
+                      darkStudyTheme
+                        ? 'bg-indigo-300/85 text-slate-950'
+                        : 'border-t border-slate-100 bg-teal-50 text-teal-950'
+                    }`}
+                  >
+                    <span>Phím tắt:</span>
+                    <span>Nhấn</span>
+                    <kbd className="rounded border border-slate-400 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                      Phím cách
+                    </kbd>
+                    <span>hoặc nhấp vào thẻ để lật</span>
+                  </div>
+                </div>
+
+                {/* BACK FACE (Rotated 180deg in 3D space) */}
+                <div
+                  aria-hidden={!isFlipped}
+                  className={`flashcard-face flashcard-back absolute inset-0 flex flex-col overflow-hidden rounded-2xl border shadow-lg ${cardSurface}`}
+                >
+                  <div className="flex items-center justify-between px-5 pt-4">
+                    <span className="text-xs font-bold uppercase tracking-wider text-teal-400">
+                      {frontLang === 'en' ? 'Định nghĩa' : 'Thuật ngữ Tiếng Anh'}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? 0 : -1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleStar(activeCard);
+                        }}
+                        aria-pressed={activeCard.is_starred}
+                        aria-label="Đánh dấu sao"
+                        className={`rounded-lg p-2 transition ${
+                          activeCard.is_starred
+                            ? 'text-amber-400 animate-star-pop'
+                            : darkStudyTheme
+                            ? 'text-slate-300 hover:bg-white/10'
+                            : 'text-slate-400 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Star
+                          className={`h-5 w-5 ${
+                            activeCard.is_starred ? 'fill-amber-400' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        tabIndex={isFlipped ? 0 : -1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          speakVocabText(activeCard.term, 'en-US');
+                        }}
+                        aria-label={`Nghe phát âm ${activeCard.term}`}
+                        className={`rounded-lg p-2 transition ${
+                          darkStudyTheme
+                            ? 'text-slate-200 hover:bg-white/10'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Volume2 className="h-5 w-5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    tabIndex={isFlipped ? 0 : -1}
+                    onClick={() => setIsFlipped((f) => !f)}
+                    aria-label="Lật lại mặt trước"
+                    className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
+                  >
                     <span className="text-2xl font-bold leading-snug sm:text-3xl">
                       {backText}
                     </span>
@@ -563,24 +635,18 @@ export function FlashcardsClient({
                         “{activeCard.example}”
                       </p>
                     )}
-                  </>
-                )}
-              </button>
+                  </button>
 
-              {/* Bottom Shortcut Tip Bar (Matching Quizlet Screenshot 1) */}
-              <div
-                className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
-                  darkStudyTheme
-                    ? 'bg-indigo-300/85 text-slate-950'
-                    : 'border-t border-slate-100 bg-teal-50 text-teal-950'
-                }`}
-              >
-                <span>Phím tắt:</span>
-                <span>Nhấn</span>
-                <kbd className="rounded border border-slate-400 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-900">
-                  Phím cách
-                </kbd>
-                <span>hoặc nhấp vào thẻ để lật</span>
+                  <div
+                    className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
+                      darkStudyTheme
+                        ? 'bg-emerald-300/85 text-slate-950'
+                        : 'border-t border-slate-100 bg-emerald-50 text-emerald-950'
+                    }`}
+                  >
+                    <span>Mặt sau — Nhấn Phím cách để lật lại hoặc chọn ✕ / ✓ bên dưới</span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -769,7 +835,7 @@ export function FlashcardsClient({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
         >
           <div
-            className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl ${
+            className={`w-full max-w-md rounded-2xl border p-6 shadow-2xl animate-modal-in ${
               darkStudyTheme
                 ? 'border-white/15 bg-[#1b213b] text-white'
                 : 'border-slate-200 bg-white text-slate-900'

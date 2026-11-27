@@ -1,5 +1,7 @@
+import { Suspense } from 'react';
 import type { Metadata, Viewport } from 'next';
 import { Inter, JetBrains_Mono } from 'next/font/google';
+import { VocabClipperOverlay } from '@/components/vocab/VocabClipperOverlay';
 import './globals.css';
 
 const inter = Inter({
@@ -39,8 +41,11 @@ export default function RootLayout({
       lang="vi"
       className={`${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
-      <body className="min-h-dvh flex flex-col bg-slate-50 text-slate-900 selection:bg-teal-100 selection:text-teal-950">
+      <body className="min-h-dvh flex flex-col bg-slate-50 text-slate-900 selection:bg-amber-200/80 selection:text-slate-950">
         {children}
+        <Suspense fallback={null}>
+          <VocabClipperOverlay />
+        </Suspense>
       </body>
     </html>
   );

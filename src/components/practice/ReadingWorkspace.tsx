@@ -367,6 +367,9 @@ export function ReadingWorkspace({
             để lưu tiến độ lâu dài.
           </p>
         )}
+        <p className="mt-2.5 text-xs font-medium text-teal-800">
+          💡 Mẹo học từ mới: Bôi đen bất kỳ từ hoặc cụm từ tiếng Anh nào trong bài đọc để đánh dấu và thêm thẳng vào mục Từ vựng.
+        </p>
       </div>
 
       {submitError && (
