@@ -6,6 +6,7 @@ import {
   Brain,
   CheckCircle2,
   Clock,
+  FileCheck2,
   Headphones,
   Layers,
   Mic,
@@ -21,6 +22,8 @@ import {
   getUserAttempts,
   SKILL_META,
 } from '@/lib/data';
+import { MOCK_TESTS } from '@/lib/mock-tests';
+import { getUserMockAttempts } from '@/lib/mock-tests/data';
 import { getVocabDecksForUser } from '@/lib/vocab-data';
 import type { SkillType } from '@/lib/types';
 
@@ -37,11 +40,16 @@ export default async function DashboardPage() {
     redirect('/auth/login?next=/dashboard');
   }
 
-  const [exercises, attempts, vocabDecks] = await Promise.all([
+  const [exercises, attempts, vocabDecks, mockAttempts] = await Promise.all([
     getAllExercises(),
     getUserAttempts(user.id),
     getVocabDecksForUser(user.id),
+    getUserMockAttempts(user.id),
   ]);
+
+  const latestMockInProgress =
+    mockAttempts.find((a) => a.status === 'in_progress') ?? null;
+  const featuredMockTest = MOCK_TESTS[0] ?? null;
 
   const totalVocabCards = vocabDecks.reduce((acc, d) => acc + d.cardCount, 0);
   const totalStarredCards = vocabDecks.reduce((acc, d) => acc + d.starredCount, 0);
@@ -190,6 +198,55 @@ export default async function DashboardPage() {
             })}
           </div>
         </section>
+
+        {/* 2.4 Full Mock Test & Detailed Solutions Card */}
+        {featuredMockTest && (
+          <section
+            aria-labelledby="mock-tests-banner-heading"
+            className="mt-8 rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs sm:p-6"
+          >
+            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 text-xs font-bold text-emerald-800">
+                    <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Full Test & Giải đề chi tiết • 80 câu + 2 Writing
+                  </span>
+                  {latestMockInProgress && (
+                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900">
+                      Đang thi dở
+                    </span>
+                  )}
+                </div>
+                <h2
+                  id="mock-tests-banner-heading"
+                  className="text-lg font-bold text-slate-900 sm:text-xl"
+                >
+                  {featuredMockTest.title}
+                </h2>
+                <p className="text-sm text-slate-600">
+                  Thi thử tính giờ chuẩn Listening → Reading → Writing, quy đổi Band IELTS Academic và xem giải chi tiết (paraphrase, bẫy, highlight căn cứ & lưu từ vựng).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Link
+                  href={`/mock-tests/${featuredMockTest.slug}/take`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+                >
+                  <PlayCircle className="h-4 w-4" aria-hidden="true" />
+                  {latestMockInProgress ? 'Tiếp tục Full Test' : 'Thi thử Full Test'}
+                </Link>
+                <Link
+                  href={`/mock-tests/${featuredMockTest.slug}/solutions`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100"
+                >
+                  Xem giải đề chi tiết →
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* 2.5 Vocabulary Study Card (Quizlet-style Flashcards & Learn) */}
         <section

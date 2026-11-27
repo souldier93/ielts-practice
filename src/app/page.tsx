@@ -70,6 +70,12 @@ export default async function HomePage() {
                       </Link>
                     )}
                     <Link
+                      href="/mock-tests"
+                      className="inline-flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-base font-semibold text-emerald-900 transition hover:bg-emerald-100"
+                    >
+                      Thi thử & Giải đề Full Test
+                    </Link>
+                    <Link
                       href="/vocab"
                       className="inline-flex items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3.5 text-base font-semibold text-indigo-900 transition hover:bg-indigo-100"
                     >

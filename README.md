@@ -36,6 +36,9 @@
    - **Thẻ ghi nhớ (Flashcards)**: Lật thẻ (`Phím cách` / nhấp thẻ), `Hiển thị gợi ý`, đọc phát âm tiếng Anh, gắn sao từ khó (`⭐`), bật/tắt `Theo dõi tiến độ` (`Đang học` / `Đã biết`), hoàn tác (`↩`) và trộn thẻ (`🔀`).
    - **Chế độ Học (Learn)**: Học chia vòng kèm thanh tiến độ nhiều chặng, hỗ trợ **Trắc nghiệm**, **Tự luận** (nhận diện đồng nghĩa phân tách bởi `;` hoặc `,`, cho phép ghi đè) và **Thẻ ghi nhớ**, chọn hướng trả lời Tiếng Anh / Tiếng Việt, hộp thoại **Tùy chọn** (`Trộn thẻ`, `Học thuật ngữ có gắn sao`, `Hiệu ứng âm thanh`, `Khởi động lại Học`) và màn hình tổng kết vòng học.
    - **Nhập từ file & Quản lý bộ từ**: Tải lên file `.csv`, `.tsv`, `.txt` hoặc dán hàng loạt (tự nhận diện Tab / `,` / `;` / `-` kèm bảng xem trước), xuất CSV và đồng bộ tiến độ riêng từng tài khoản bằng RLS.
+6. **Thi thử Full Test & Giải đề chi tiết (`/mock-tests`)**
+   - **Phòng thi tính giờ liên tục** (`Listening 30p → Reading 60p → Writing 60p`) với 40 câu Listening (4 file audio Part 1–4 thực tế), 40 câu Reading (3 Passages đầy đủ dạng câu hỏi) và 2 Task Writing, tự động lưu nháp & quy đổi Band IELTS Academic.
+   - **Trang Giải đề chi tiết**: Bảng điểm Overall Band (kèm tự chấm Band Writing Task 1/2), lọc câu sai/bỏ trống, giải thích từng câu, bảng Paraphrase, cảnh báo Bẫy thường gặp, mẹo làm dạng bài, tô sáng trực tiếp vị trí căn cứ trong bài đọc / transcript (bấm nghe đúng mốc giây) và lưu nhanh từ vựng hay sang mục Từ vựng.
 
 ---
 
@@ -79,7 +82,8 @@ npm install
 2. Mở **SQL Editor**, sao chép và chạy lần lượt các tệp:
    - Bước 2.1: `supabase/migrations/20261127000000_initial_schema.sql` (4 kỹ năng IELTS, Storage & RLS)
    - Bước 2.2: `supabase/migrations/20261127010000_vocabulary_module.sql` (Kho từ vựng, Thẻ ghi nhớ, gắn sao & RLS)
-   - Bước 2.3: `supabase/seed.sql` (Nạp 8 bài luyện mẫu 4 kỹ năng + 2 bộ từ IELTS Academic mẫu)
+   - Bước 2.3: `supabase/migrations/20261127020000_mock_tests.sql` (Lưu tiến độ & điểm Band Full Mock Test + RLS)
+   - Bước 2.4: `supabase/seed.sql` (Nạp 8 bài luyện mẫu 4 kỹ năng + 2 bộ từ IELTS Academic mẫu)
 3. Trong mục **Authentication → URL Configuration**:
    - Đặt **Site URL**: `http://localhost:3000` (hoặc domain triển khai thật)
    - Thêm vào **Redirect URLs**: `http://localhost:3000/auth/callback`

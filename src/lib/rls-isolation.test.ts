@@ -238,5 +238,26 @@ describe('Supabase RLS Multi-Account Isolation (Database & Storage)', () => {
       .select('*')
       .eq('deck_id', deckA.id);
     expect(bReadsProgA).toEqual([]);
+
+    // 6. Mock Test Attempts RLS Isolation: User A full mock attempt is invisible to User B
+    const { data: mockA, error: mockAErr } = await clientA
+      .from('mock_test_attempts')
+      .insert({
+        user_id: userAId,
+        test_slug: 'ielts-academic-mock-test-1',
+        status: 'in_progress',
+        current_section: 'listening',
+        draft: { answers: { 'l-1': 'Whitmore' } },
+      })
+      .select('*')
+      .single();
+    expect(mockAErr).toBeNull();
+    expect(mockA?.id).toBeTruthy();
+
+    const { data: bReadsMockA } = await clientB
+      .from('mock_test_attempts')
+      .select('*')
+      .eq('id', mockA.id);
+    expect(bReadsMockA).toEqual([]);
   });
 });

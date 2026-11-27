@@ -1,5 +1,12 @@
 import Link from 'next/link';
-import { BookOpen, History, Layers, LayoutDashboard, LogOut } from 'lucide-react';
+import {
+  BookOpen,
+  FileCheck2,
+  History,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+} from 'lucide-react';
 import { ALL_SKILLS, SKILL_META } from '@/lib/data';
 
 interface AppHeaderProps {
@@ -58,6 +65,17 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
                 </Link>
               );
             })}
+            <Link
+              href="/mock-tests"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                activeSkill === 'mock-tests'
+                  ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+              }`}
+            >
+              <FileCheck2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+              Giải đề
+            </Link>
             <Link
               href="/vocab"
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
@@ -146,6 +164,16 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
             </Link>
           );
         })}
+        <Link
+          href="/mock-tests"
+          className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+            activeSkill === 'mock-tests'
+              ? 'bg-emerald-700 text-white'
+              : 'bg-white text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-50'
+          }`}
+        >
+          Giải đề
+        </Link>
         <Link
           href="/vocab"
           className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
