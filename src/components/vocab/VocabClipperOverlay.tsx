@@ -219,7 +219,7 @@ export function VocabClipperOverlay() {
     };
   }, [popover, requestTranslation]);
 
-  // Load user's existing personal decks whenever drawer opens
+  // Load user's existing personal decks whenever drawer opens, and allow closing with Escape
   useEffect(() => {
     if (!drawerOpen) return;
     let cancelled = false;
@@ -233,8 +233,17 @@ export function VocabClipperOverlay() {
         setUserDecks(owned);
       })
       .catch(() => {});
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [drawerOpen]);
 
@@ -730,9 +739,15 @@ export function VocabClipperOverlay() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="marked-vocab-drawer-title"
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/55 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end"
         >
-          <div className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl animate-slide-in-right">
+          <div
+            aria-hidden="true"
+            data-testid="marked-vocab-backdrop"
+            onClick={() => setDrawerOpen(false)}
+            className="absolute inset-0 bg-slate-950/55 backdrop-blur-xs"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-md flex-col bg-white shadow-2xl animate-slide-in-right">
             {/* Drawer Header */}
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
               <div>
