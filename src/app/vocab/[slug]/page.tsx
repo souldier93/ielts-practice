@@ -4,7 +4,10 @@ import { Loader2 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { VocabDeckDetailClient } from '@/components/vocab/VocabDeckDetailClient';
 import { getCurrentUser } from '@/lib/data';
-import { getVocabDeckWithCards } from '@/lib/vocab-data';
+import {
+  getVocabDeckWithCards,
+  getVocabFoldersForUser,
+} from '@/lib/vocab-data';
 
 async function VocabDeckDetailContent({
   params,
@@ -13,7 +16,10 @@ async function VocabDeckDetailContent({
 }) {
   const { slug } = await params;
   const user = await getCurrentUser();
-  const data = await getVocabDeckWithCards(slug, user?.id ?? null);
+  const [data, folders] = await Promise.all([
+    getVocabDeckWithCards(slug, user?.id ?? null),
+    getVocabFoldersForUser(user?.id ?? null),
+  ]);
 
   if (!data) {
     notFound();
@@ -30,6 +36,7 @@ async function VocabDeckDetailContent({
         <VocabDeckDetailClient
           deck={data.deck}
           initialCards={data.cards}
+          initialFolders={folders}
           canEdit={canEdit}
           isLoggedIn={Boolean(user)}
           userId={user?.id ?? null}

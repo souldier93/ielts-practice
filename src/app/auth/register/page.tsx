@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { FormEvent, useState } from 'react';
 import { AlertCircle, BookOpen, CheckCircle2, Loader2 } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { syncLocalVocabProgressToServer } from '@/lib/vocab-session';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -84,6 +85,12 @@ export default function RegisterPage() {
       }
 
       if (data.session) {
+        if (data.user?.id) {
+          await Promise.race([
+            syncLocalVocabProgressToServer(data.user.id),
+            new Promise((resolve) => setTimeout(resolve, 2500)),
+          ]).catch(() => {});
+        }
         router.push('/dashboard');
         router.refresh();
         return;

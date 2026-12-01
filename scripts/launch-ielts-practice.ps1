@@ -28,16 +28,51 @@ function Test-TcpPort {
     }
 }
 
-# 1. Tự động bật Supabase cục bộ ngầm nếu Docker đang chạy mà cổng 55321 chưa mở
-if (-not (Test-TcpPort -Port 55321)) {
+function Test-SupabaseReady {
+    if (-not (Test-TcpPort -Port 55321)) {
+        return $false
+    }
+    try {
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:55321/auth/v1/health" -TimeoutSec 2 -UseBasicParsing
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500)
+    } catch {
+        return $false
+    }
+}
+
+# 1. Tự động bật Supabase cục bộ và chờ sẵn sàng trước khi mở trình duyệt
+#    (tránh mở web lúc Docker/Supabase vừa bật sau khi tắt máy làm mất phiên đăng nhập & tiến độ)
+if (-not (Test-SupabaseReady)) {
     $dockerCmd = Get-Command docker.exe -ErrorAction SilentlyContinue
     if ($dockerCmd) {
-        & $dockerCmd.Source info *> $null
-        if ($LASTEXITCODE -eq 0) {
+        $dockerReady = $false
+        for ($d = 0; $d -lt 20; $d++) {
+            & $dockerCmd.Source info *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $dockerReady = $true
+                break
+            }
+            $dockerRunning = Get-Process -Name "Docker Desktop","com.docker.backend" -ErrorAction SilentlyContinue
+            if (-not $dockerRunning) {
+                break
+            }
+            Start-Sleep -Milliseconds 1000
+        }
+
+        if ($dockerReady -and -not (Test-TcpPort -Port 55321)) {
             Start-Process -FilePath "cmd.exe" `
                 -ArgumentList '/c npx.cmd supabase start -x vector,imgproxy,edge-runtime,logflare' `
                 -WorkingDirectory $projectDir `
                 -WindowStyle Hidden
+        }
+
+        if ($dockerReady) {
+            for ($s = 0; $s -lt 45; $s++) {
+                if (Test-SupabaseReady) {
+                    break
+                }
+                Start-Sleep -Milliseconds 1000
+            }
         }
     }
 }

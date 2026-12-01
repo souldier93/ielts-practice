@@ -2,95 +2,609 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
   BookMarked,
   Brain,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  FolderPlus,
   Layers,
+  Loader2,
+  Pencil,
   Plus,
   Sparkles,
   Star,
+  Trash2,
   Upload,
+  X,
+  Zap,
 } from 'lucide-react';
 import {
+  isAllowedQuizletOrigin,
+  QUIZLET_BRIDGE_ACK_TYPE,
+  QUIZLET_BRIDGE_PAYLOAD_TYPE,
+  QUIZLET_BRIDGE_PROGRESS_TYPE,
+  QUIZLET_BRIDGE_QUERY_KEY,
+  QUIZLET_BRIDGE_READY_TYPE,
+  sanitizeQuizletDeck,
+  type QuizletBridgeProgress,
+  type QuizletImportDeck,
+} from '@/lib/quizlet-import';
+import {
+  combineUserAndGuestLocalStores,
   getVocabStorageUserKey,
   mergeDeckSummariesWithLocalProgress,
   readLocalDeckProgress,
+  syncLocalVocabProgressToServer,
   type LocalDeckProgressStore,
 } from '@/lib/vocab-session';
+import { QuizletQuickImportModal } from './QuizletQuickImportModal';
 import { VocabImportForm } from './VocabImportForm';
-import type { VocabDeckSummary } from '@/lib/vocab-types';
+import type { VocabDeckSummary, VocabFolder } from '@/lib/vocab-types';
 
 interface VocabHubClientProps {
   decks: VocabDeckSummary[];
+  initialFolders?: VocabFolder[];
   isLoggedIn: boolean;
   userId?: string | null;
 }
 
 export function VocabHubClient({
   decks,
+  initialFolders = [],
   isLoggedIn,
   userId = null,
 }: VocabHubClientProps) {
   const router = useRouter();
-  const userKey = getVocabStorageUserKey(userId);
+  const [liveAuth, setLiveAuth] = useState<{
+    isLoggedIn: boolean;
+    userId: string | null;
+  }>({ isLoggedIn, userId });
+  const effectiveLoggedIn = isLoggedIn || liveAuth.isLoggedIn;
+  const effectiveUserId = userId ?? liveAuth.userId;
+  const userKey = getVocabStorageUserKey(effectiveUserId);
   const [deckList, setDeckList] = useState<VocabDeckSummary[]>(decks);
+  const [folders, setFolders] = useState<VocabFolder[]>(initialFolders);
+  const [activeFolderId, setActiveFolderId] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showQuizletModal, setShowQuizletModal] = useState(false);
+  const [bridgeWaiting, setBridgeWaiting] = useState(false);
+  const [bridgeProgress, setBridgeProgress] =
+    useState<QuizletBridgeProgress | null>(null);
+  const [incomingQuizletDecks, setIncomingQuizletDecks] = useState<
+    QuizletImportDeck[] | null
+  >(null);
 
-  // Sync deck `%` progress bars on mount from localStorage (supports guests + fast navigation) and fresh DB
-  useEffect(() => {
-    let cancelled = false;
+  // Folder create/rename & deck assignment modal state
+  const [folderModal, setFolderModal] = useState<
+    { mode: 'create' } | { mode: 'edit'; folder: VocabFolder } | null
+  >(null);
+  const [folderNameInput, setFolderNameInput] = useState('');
+  const [folderDescInput, setFolderDescInput] = useState('');
+  const [folderSubmitting, setFolderSubmitting] = useState(false);
+  const [folderError, setFolderError] = useState('');
 
-    const readStoresForDecks = (targetDecks: VocabDeckSummary[]) => {
+  const [assignFolder, setAssignFolder] = useState<VocabFolder | null>(null);
+  const [assignSelectedIds, setAssignSelectedIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [assignSubmitting, setAssignSubmitting] = useState(false);
+  const [assignError, setAssignError] = useState('');
+
+  const [busyDeckId, setBusyDeckId] = useState<string | null>(null);
+  const [hubError, setHubError] = useState('');
+
+  const readStoresForDecks = useCallback(
+    (targetDecks: VocabDeckSummary[], targetUserKey: string) => {
       const map: Record<string, LocalDeckProgressStore | null> = {};
       for (const d of targetDecks) {
-        map[d.id] = readLocalDeckProgress(userKey, d.id);
+        const primary = readLocalDeckProgress(targetUserKey, d.id);
+        map[d.id] =
+          targetUserKey !== 'guest'
+            ? combineUserAndGuestLocalStores(
+                primary,
+                readLocalDeckProgress('guest', d.id)
+              )
+            : primary;
       }
       return map;
-    };
+    },
+    []
+  );
+
+  const refreshFromServer = useCallback(
+    async (isCancelled?: () => boolean) => {
+      try {
+        const res = await fetch('/api/vocab/decks', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (
+          isCancelled?.() ||
+          !Array.isArray(data?.decks) ||
+          data.decks.length === 0
+        ) {
+          return;
+        }
+
+        const remoteAuth = Boolean(data.authenticated && data.userId);
+        const resolvedUserId = remoteAuth
+          ? String(data.userId)
+          : effectiveUserId;
+        const resolvedLoggedIn = remoteAuth || effectiveLoggedIn;
+        const resolvedKey = getVocabStorageUserKey(resolvedUserId);
+
+        if (remoteAuth && resolvedUserId) {
+          setLiveAuth((prev) =>
+            prev.isLoggedIn && prev.userId === resolvedUserId
+              ? prev
+              : { isLoggedIn: true, userId: resolvedUserId }
+          );
+
+          // Push any guest progress studied before login or any previously failed writes into DB
+          const syncResult = await syncLocalVocabProgressToServer(resolvedUserId);
+          if (isCancelled?.()) return;
+
+          if (syncResult.syncedCount > 0) {
+            const refreshedRes = await fetch('/api/vocab/decks', {
+              cache: 'no-store',
+            });
+            const refreshedData = refreshedRes.ok
+              ? await refreshedRes.json().catch(() => null)
+              : null;
+            if (
+              !isCancelled?.() &&
+              Array.isArray(refreshedData?.decks) &&
+              refreshedData.decks.length > 0
+            ) {
+              if (Array.isArray(refreshedData?.folders)) {
+                setFolders(refreshedData.folders as VocabFolder[]);
+              }
+              const updatedDecks = refreshedData.decks as VocabDeckSummary[];
+              setDeckList(
+                mergeDeckSummariesWithLocalProgress(
+                  updatedDecks,
+                  readStoresForDecks(updatedDecks, resolvedKey),
+                  {
+                    isLoggedIn: true,
+                    fromFreshRemote: refreshedData.progressLoaded !== false,
+                  }
+                )
+              );
+              return;
+            }
+          }
+        }
+
+        if (Array.isArray(data.folders)) {
+          setFolders(data.folders as VocabFolder[]);
+        }
+
+        const remoteDecks = data.decks as VocabDeckSummary[];
+        setDeckList(
+          mergeDeckSummariesWithLocalProgress(
+            remoteDecks,
+            readStoresForDecks(remoteDecks, resolvedKey),
+            {
+              isLoggedIn: resolvedLoggedIn,
+              fromFreshRemote:
+                resolvedLoggedIn && data.progressLoaded !== false,
+            }
+          )
+        );
+      } catch {
+        // Keep optimistic localStorage view when offline/restarting
+      }
+    },
+    [effectiveLoggedIn, effectiveUserId, readStoresForDecks]
+  );
+
+  // Sync deck `%` progress bars on mount from localStorage (including guest migration + pending retries) and fresh DB
+  useEffect(() => {
+    let cancelled = false;
 
     const frame = window.requestAnimationFrame(() => {
       if (cancelled) return;
       setDeckList(
-        mergeDeckSummariesWithLocalProgress(decks, readStoresForDecks(decks), {
-          isLoggedIn,
-          fromFreshRemote: false,
-        })
+        mergeDeckSummariesWithLocalProgress(
+          decks,
+          readStoresForDecks(decks, userKey),
+          {
+            isLoggedIn: effectiveLoggedIn,
+            fromFreshRemote: false,
+          }
+        )
       );
+      void refreshFromServer(() => cancelled);
     });
 
-    if (isLoggedIn) {
-      void fetch('/api/vocab/decks', { cache: 'no-store' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (!cancelled && Array.isArray(data?.decks) && data.decks.length > 0) {
-            const remoteDecks = data.decks as VocabDeckSummary[];
-            setDeckList(
-              mergeDeckSummariesWithLocalProgress(
-                remoteDecks,
-                readStoresForDecks(remoteDecks),
-                { isLoggedIn: true, fromFreshRemote: true }
-              )
-            );
-          }
-        })
-        .catch(() => {});
-    }
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      void refreshFromServer(() => cancelled);
+    };
+    window.addEventListener('online', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
+      window.removeEventListener('online', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
     };
-  }, [decks, isLoggedIn, userKey]);
+  }, [decks, effectiveLoggedIn, readStoresForDecks, refreshFromServer, userKey]);
+
+  // Listen for 1-click Quizlet Bookmarklet bridge (`?quizlet_bridge=1` + postMessage from quizlet.com)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const isBridgeLaunch = params.get(QUIZLET_BRIDGE_QUERY_KEY) === '1';
+
+    let readyInterval: number | null = null;
+    const frame = isBridgeLaunch
+      ? window.requestAnimationFrame(() => {
+          setShowQuizletModal(true);
+          setBridgeWaiting(true);
+          setBridgeProgress(null);
+        })
+      : null;
+
+    const notifyOpenerReady = () => {
+      if (!window.opener) return;
+      try {
+        window.opener.postMessage({ type: QUIZLET_BRIDGE_READY_TYPE }, '*');
+      } catch {
+        // Opener may already be closed
+      }
+    };
+
+    const handleBridgeMessage = (event: MessageEvent) => {
+      if (!isAllowedQuizletOrigin(event.origin)) return;
+      if (window.opener && event.source !== window.opener) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === QUIZLET_BRIDGE_PROGRESS_TYPE) {
+        const current = Number(data.current ?? 0);
+        const total = Number(data.total ?? 0);
+        const currentTitle = String(data.currentTitle ?? '').trim();
+        setShowQuizletModal(true);
+        setBridgeWaiting(true);
+        setBridgeProgress({
+          current,
+          total,
+          ...(currentTitle ? { currentTitle } : {}),
+        });
+        return;
+      }
+
+      if (data.type === QUIZLET_BRIDGE_PAYLOAD_TYPE) {
+        const rawList = Array.isArray(data.decks) ? data.decks : [];
+        const validDecks = rawList
+          .map((item) => sanitizeQuizletDeck(item))
+          .filter((d): d is QuizletImportDeck => Boolean(d));
+
+        if (validDecks.length === 0) return;
+
+        setIncomingQuizletDecks(validDecks);
+        setBridgeWaiting(false);
+        setBridgeProgress(null);
+        setShowQuizletModal(true);
+
+        if (readyInterval !== null) {
+          window.clearInterval(readyInterval);
+          readyInterval = null;
+        }
+
+        try {
+          (event.source as WindowProxy | null)?.postMessage(
+            { type: QUIZLET_BRIDGE_ACK_TYPE, receivedCount: validDecks.length },
+            event.origin
+          );
+        } catch {
+          // Ignore ack errors if opener closed
+        }
+
+        // Clean `?quizlet_bridge=1` so page refreshes do not re-trigger waiting state
+        if (window.location.search.includes(QUIZLET_BRIDGE_QUERY_KEY)) {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete(QUIZLET_BRIDGE_QUERY_KEY);
+          window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleBridgeMessage);
+
+    if (isBridgeLaunch) {
+      notifyOpenerReady();
+      let pingCount = 0;
+      readyInterval = window.setInterval(() => {
+        if (++pingCount > 25) {
+          if (readyInterval !== null) window.clearInterval(readyInterval);
+          readyInterval = null;
+          return;
+        }
+        notifyOpenerReady();
+      }, 350);
+    }
+
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      if (readyInterval !== null) window.clearInterval(readyInterval);
+      window.removeEventListener('message', handleBridgeMessage);
+    };
+  }, []);
+
+  const handleCloseQuizletModal = useCallback(() => {
+    setShowQuizletModal(false);
+    setBridgeWaiting(false);
+    setBridgeProgress(null);
+    setIncomingQuizletDecks(null);
+    if (window.location.search.includes(QUIZLET_BRIDGE_QUERY_KEY)) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete(QUIZLET_BRIDGE_QUERY_KEY);
+      window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
+    }
+  }, []);
+
+  // Close folder modals on Escape
+  useEffect(() => {
+    if (!folderModal && !assignFolder) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (folderModal && !folderSubmitting) {
+        setFolderModal(null);
+      } else if (assignFolder && !assignSubmitting) {
+        setAssignFolder(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [assignFolder, assignSubmitting, folderModal, folderSubmitting]);
 
   const userDecks = deckList.filter((d) => !d.is_system);
   const systemDecks = deckList.filter((d) => d.is_system);
+  const activeFolder =
+    folders.find((f) => f.id === activeFolderId) ?? null;
+  const effectiveFolderFilter =
+    activeFolderId === 'all' ||
+    activeFolderId === 'unassigned' ||
+    activeFolder
+      ? activeFolderId
+      : 'all';
+
+  const folderDeckCountMap = new Map<string, number>();
+  let unassignedCount = 0;
+  for (const d of userDecks) {
+    if (d.folder_id && folders.some((f) => f.id === d.folder_id)) {
+      folderDeckCountMap.set(
+        d.folder_id,
+        (folderDeckCountMap.get(d.folder_id) ?? 0) + 1
+      );
+    } else {
+      unassignedCount++;
+    }
+  }
+
+  const filteredUserDecks = userDecks.filter((d) => {
+    if (effectiveFolderFilter === 'all') return true;
+    if (effectiveFolderFilter === 'unassigned') {
+      return !d.folder_id || !folders.some((f) => f.id === d.folder_id);
+    }
+    return d.folder_id === effectiveFolderFilter;
+  });
+
+  const folderNameById = new Map(folders.map((f) => [f.id, f.name]));
+
+  function openCreateFolderModal() {
+    setFolderError('');
+    setFolderNameInput('');
+    setFolderDescInput('');
+    setFolderModal({ mode: 'create' });
+  }
+
+  function openEditFolderModal(folder: VocabFolder) {
+    setFolderError('');
+    setFolderNameInput(folder.name);
+    setFolderDescInput(folder.description ?? '');
+    setFolderModal({ mode: 'edit', folder });
+  }
+
+  function openAssignDecksModal(folder: VocabFolder) {
+    setAssignError('');
+    const initial: Record<string, boolean> = {};
+    for (const d of userDecks) {
+      initial[d.id] = d.folder_id === folder.id;
+    }
+    setAssignSelectedIds(initial);
+    setAssignFolder(folder);
+  }
+
+  async function handleSubmitFolderModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!folderModal || folderSubmitting) return;
+    const trimmedName = folderNameInput.trim();
+    if (!trimmedName) {
+      setFolderError('Vui lòng nhập tên thư mục.');
+      return;
+    }
+
+    setFolderSubmitting(true);
+    setFolderError('');
+    try {
+      if (folderModal.mode === 'create') {
+        const res = await fetch('/api/vocab/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: trimmedName,
+            description: folderDescInput.trim(),
+          }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.folder) {
+          setFolderError(payload?.error || 'Không thể tạo thư mục.');
+          return;
+        }
+        const created = payload.folder as VocabFolder;
+        setFolders((prev) => [created, ...prev]);
+        setActiveFolderId(created.id);
+        setFolderModal(null);
+      } else {
+        const res = await fetch(`/api/vocab/folders/${folderModal.folder.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: trimmedName,
+            description: folderDescInput.trim(),
+          }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.folder) {
+          setFolderError(payload?.error || 'Không thể cập nhật thư mục.');
+          return;
+        }
+        const updated = payload.folder as VocabFolder;
+        setFolders((prev) =>
+          prev.map((f) => (f.id === updated.id ? updated : f))
+        );
+        setFolderModal(null);
+      }
+    } catch {
+      setFolderError('Lỗi kết nối khi lưu thư mục.');
+    } finally {
+      setFolderSubmitting(false);
+    }
+  }
+
+  async function handleSaveAssignDecks() {
+    if (!assignFolder || assignSubmitting) return;
+    setAssignSubmitting(true);
+    setAssignError('');
+    const deckIds = Object.entries(assignSelectedIds)
+      .filter(([, checked]) => checked)
+      .map(([id]) => id);
+
+    try {
+      const res = await fetch(`/api/vocab/folders/${assignFolder.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deckIds }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setAssignError(payload?.error || 'Không thể cập nhật học phần trong thư mục.');
+        return;
+      }
+      const idSet = new Set(deckIds);
+      setDeckList((prev) =>
+        prev.map((d) => {
+          if (d.is_system) return d;
+          if (idSet.has(d.id)) return { ...d, folder_id: assignFolder.id };
+          if (d.folder_id === assignFolder.id) return { ...d, folder_id: null };
+          return d;
+        })
+      );
+      setAssignFolder(null);
+    } catch {
+      setAssignError('Lỗi kết nối khi cập nhật thư mục.');
+    } finally {
+      setAssignSubmitting(false);
+    }
+  }
+
+  async function handleDeleteFolder(folder: VocabFolder) {
+    const count = folderDeckCountMap.get(folder.id) ?? 0;
+    const msg =
+      count > 0
+        ? `Xóa thư mục "${folder.name}"?\n\n${count} học phần bên trong sẽ KHÔNG bị xóa mà được chuyển về mục "Chưa xếp thư mục".`
+        : `Xóa thư mục "${folder.name}"?`;
+    if (!window.confirm(msg)) return;
+
+    setHubError('');
+    try {
+      const res = await fetch(`/api/vocab/folders/${folder.id}`, {
+        method: 'DELETE',
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setHubError(payload?.error || 'Không thể xóa thư mục.');
+        return;
+      }
+      setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+      setDeckList((prev) =>
+        prev.map((d) =>
+          d.folder_id === folder.id ? { ...d, folder_id: null } : d
+        )
+      );
+      if (activeFolderId === folder.id) {
+        setActiveFolderId('all');
+      }
+    } catch {
+      setHubError('Lỗi kết nối khi xóa thư mục.');
+    }
+  }
+
+  async function handleMoveDeckFolder(deckId: string, nextFolderId: string | null) {
+    setBusyDeckId(deckId);
+    setHubError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deckId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId: nextFolderId }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setHubError(payload?.error || 'Không thể di chuyển học phần sang thư mục này.');
+        return;
+      }
+      setDeckList((prev) =>
+        prev.map((d) =>
+          d.id === deckId ? { ...d, folder_id: nextFolderId } : d
+        )
+      );
+    } catch {
+      setHubError('Lỗi kết nối khi di chuyển học phần.');
+    } finally {
+      setBusyDeckId(null);
+    }
+  }
+
+  async function handleDeleteDeck(deck: VocabDeckSummary) {
+    if (deck.is_system) return;
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn học phần "${deck.title}" (${deck.cardCount} thẻ từ)? Thao tác này không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+    setBusyDeckId(deck.id);
+    setHubError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}`, {
+        method: 'DELETE',
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setHubError(payload?.error || 'Không thể xóa học phần.');
+        return;
+      }
+      setDeckList((prev) => prev.filter((d) => d.id !== deck.id));
+    } catch {
+      setHubError('Lỗi kết nối khi xóa học phần.');
+    } finally {
+      setBusyDeckId(null);
+    }
+  }
 
   return (
     <div className="space-y-8">
       {/* Hero Banner */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-7">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-teal-800 ring-1 ring-teal-200">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -100,20 +614,35 @@ export function VocabHubClient({
               Kho từ vựng & Thẻ ghi nhớ
             </h1>
             <p className="max-w-2xl text-sm text-slate-600">
-              Ôn tập bằng <strong>Thẻ ghi nhớ</strong> (lật thẻ, gợi ý, theo dõi tiến độ), chế độ <strong>Học</strong> theo vòng (Trắc nghiệm, Tự luận, Thẻ), <strong>gắn sao</strong> từ khó, <strong>trộn thẻ</strong> và <strong>nhập danh sách từ file CSV/TSV/TXT</strong>.
+              Ôn tập bằng <strong>Thẻ ghi nhớ</strong> (lật thẻ, gợi ý, theo dõi tiến độ), chế độ <strong>Học</strong> theo vòng (Trắc nghiệm, Tự luận, Thẻ), <strong>gắn sao</strong> từ khó, <strong>trộn thẻ</strong> và <strong>nhập siêu tốc từ Quizlet</strong> hoặc file CSV/TSV/TXT.
             </p>
           </div>
 
-          <div className="shrink-0">
-            {isLoggedIn ? (
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(true)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-teal-800 sm:w-auto"
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>Tạo bộ từ / Nhập file</span>
-              </button>
+          <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+            {effectiveLoggedIn ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncomingQuizletDecks(null);
+                    setBridgeWaiting(false);
+                    setBridgeProgress(null);
+                    setShowQuizletModal(true);
+                  }}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-700 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-800 sm:w-auto"
+                >
+                  <Zap className="h-4 w-4" aria-hidden="true" />
+                  <span>Nhập nhanh Quizlet</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-bold text-white shadow-xs transition hover:bg-teal-800 sm:w-auto"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>Tạo bộ từ / Nhập file</span>
+                </button>
+              </>
             ) : (
               <Link
                 href="/auth/login?next=/vocab"
@@ -127,37 +656,270 @@ export function VocabHubClient({
         </div>
       </section>
 
-      {/* Personal Custom Decks */}
-      {isLoggedIn && (
+      {/* Personal Custom Decks & Folders */}
+      {effectiveLoggedIn && (
         <section aria-labelledby="my-decks-heading" className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2
               id="my-decks-heading"
               className="text-lg font-bold text-slate-900 sm:text-xl"
             >
               Bộ từ vựng của bạn ({userDecks.length})
             </h2>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={openCreateFolderModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 sm:text-sm"
+              >
+                <FolderPlus className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                Tạo thư mục
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIncomingQuizletDecks(null);
+                  setBridgeWaiting(false);
+                  setBridgeProgress(null);
+                  setShowQuizletModal(true);
+                }}
+                className="inline-flex items-center gap-1 text-sm font-semibold text-indigo-700 hover:text-indigo-900"
+              >
+                <Zap className="h-4 w-4" aria-hidden="true" />
+                Nhập từ Quizlet
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-teal-700 hover:text-teal-900"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Thêm bộ mới
+              </button>
+            </div>
+          </div>
+
+          {hubError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900"
+            >
+              <span className="inline-flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                {hubError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setHubError('')}
+                aria-label="Đóng thông báo lỗi"
+                className="rounded p-1 hover:bg-rose-100"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* Folder Filter Pills */}
+          <div
+            role="tablist"
+            aria-label="Thư mục học phần"
+            className="flex flex-wrap items-center gap-2"
+          >
             <button
               type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-teal-700 hover:text-teal-900"
+              role="tab"
+              aria-selected={effectiveFolderFilter === 'all'}
+              onClick={() => setActiveFolderId('all')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                effectiveFolderFilter === 'all'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100'
+              }`}
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Thêm bộ mới
+              <span>Tất cả</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                  effectiveFolderFilter === 'all'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {userDecks.length}
+              </span>
             </button>
+
+            {folders.map((folder) => {
+              const count = folderDeckCountMap.get(folder.id) ?? 0;
+              const isSelected = effectiveFolderFilter === folder.id;
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setActiveFolderId(folder.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                    isSelected
+                      ? 'bg-indigo-700 text-white shadow-xs'
+                      : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:border-indigo-200 hover:bg-indigo-50/70'
+                  }`}
+                >
+                  {isSelected ? (
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
+                  )}
+                  <span className="max-w-[180px] truncate">{folder.name}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                      isSelected
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+
+            {folders.length > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveFolderFilter === 'unassigned'}
+                onClick={() => setActiveFolderId('unassigned')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                  effectiveFolderFilter === 'unassigned'
+                    ? 'bg-slate-800 text-white shadow-xs'
+                    : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>Chưa xếp thư mục</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                    effectiveFolderFilter === 'unassigned'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {unassignedCount}
+                </span>
+              </button>
+            )}
           </div>
+
+          {/* Active Folder Header Bar */}
+          {activeFolder && (
+            <div className="flex flex-col justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3.5 sm:flex-row sm:items-center">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <FolderOpen
+                    className="h-4 w-4 shrink-0 text-indigo-700"
+                    aria-hidden="true"
+                  />
+                  <h3 className="truncate text-sm font-extrabold text-indigo-950 sm:text-base">
+                    {activeFolder.name}
+                  </h3>
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200">
+                    {filteredUserDecks.length} học phần
+                  </span>
+                </div>
+                {activeFolder.description && (
+                  <p className="mt-1 text-xs text-indigo-900/80">
+                    {activeFolder.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAssignDecksModal(activeFolder)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-800"
+                >
+                  <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Thêm / Bỏ học phần</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEditFolderModal(activeFolder)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-900 transition hover:bg-indigo-100/60"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Đổi tên</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteFolder(activeFolder)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Xóa thư mục</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {userDecks.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-7 text-center">
               <p className="text-sm text-slate-600">
                 Bạn chưa tạo bộ từ vựng cá nhân nào. Nhấn nút{' '}
-                <strong>“Tạo bộ từ / Nhập file”</strong> để tải lên file `.csv`, `.tsv`, `.txt` hoặc dán từ vựng từ Quizlet/Excel.
+                <strong>“Nhập nhanh Quizlet”</strong> để chuyển cả bộ hoặc thư mục từ Quizlet trong 1 click, hoặc{' '}
+                <strong>“Tạo bộ từ / Nhập file”</strong> để tải file `.csv`, `.tsv`, `.txt`.
               </p>
+            </div>
+          ) : filteredUserDecks.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-7 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                {activeFolder
+                  ? `Thư mục "${activeFolder.name}" chưa có học phần nào.`
+                  : 'Tất cả học phần cá nhân của bạn đều đã được xếp vào thư mục.'}
+              </p>
+              {activeFolder && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAssignDecksModal(activeFolder)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800"
+                  >
+                    <FolderInput className="h-4 w-4" aria-hidden="true" />
+                    Chọn học phần đưa vào thư mục
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncomingQuizletDecks(null);
+                      setBridgeWaiting(false);
+                      setBridgeProgress(null);
+                      setShowQuizletModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+                  >
+                    <Zap className="h-4 w-4" aria-hidden="true" />
+                    Nhập từ Quizlet vào thư mục này
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
-              {userDecks.map((deck) => (
-                <DeckSummaryCard key={deck.id} deck={deck} />
+              {filteredUserDecks.map((deck) => (
+                <DeckSummaryCard
+                  key={deck.id}
+                  deck={deck}
+                  folders={folders}
+                  folderName={
+                    deck.folder_id
+                      ? folderNameById.get(deck.folder_id) ?? null
+                      : null
+                  }
+                  busy={busyDeckId === deck.id}
+                  onMoveFolder={(nextId) =>
+                    void handleMoveDeckFolder(deck.id, nextId)
+                  }
+                  onDeleteDeck={() => void handleDeleteDeck(deck)}
+                />
               ))}
             </div>
           )}
@@ -182,6 +944,8 @@ export function VocabHubClient({
       {showCreateModal && (
         <VocabImportForm
           mode="create_deck"
+          folders={folders}
+          defaultFolderId={activeFolder ? activeFolder.id : null}
           onCancel={() => setShowCreateModal(false)}
           onSuccess={({ deckSlug }) => {
             setShowCreateModal(false);
@@ -193,11 +957,283 @@ export function VocabHubClient({
           }}
         />
       )}
+
+      {showQuizletModal && (
+        <QuizletQuickImportModal
+          existingTitles={userDecks.map((d) => d.title)}
+          folders={folders}
+          defaultFolderId={activeFolder ? activeFolder.id : null}
+          incomingDecks={incomingQuizletDecks}
+          bridgeWaiting={bridgeWaiting}
+          bridgeProgress={bridgeProgress}
+          onClose={handleCloseQuizletModal}
+          onImported={() => {
+            void refreshFromServer();
+            router.refresh();
+          }}
+        />
+      )}
+
+      {/* Create / Rename Folder Modal (click-outside + Escape closes) */}
+      {folderModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="folder-modal-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !folderSubmitting) {
+              setFolderModal(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl animate-modal-in">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <FolderPlus className="h-5 w-5 text-indigo-700" aria-hidden="true" />
+                <h2
+                  id="folder-modal-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  {folderModal.mode === 'create'
+                    ? 'Tạo thư mục học phần mới'
+                    : 'Đổi tên thư mục'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFolderModal(null)}
+                disabled={folderSubmitting}
+                aria-label="Đóng hộp thoại thư mục"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitFolderModal} className="space-y-4 p-5">
+              {folderError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-900"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                  <span>{folderError}</span>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="vocab-folder-name-input"
+                  className="block text-xs font-bold text-slate-800"
+                >
+                  Tên thư mục <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="vocab-folder-name-input"
+                  type="text"
+                  autoFocus
+                  maxLength={100}
+                  value={folderNameInput}
+                  onChange={(e) => setFolderNameInput(e.target.value)}
+                  placeholder="Ví dụ: IELTS Intermediate, Speaking Band 7..."
+                  className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="vocab-folder-desc-input"
+                  className="block text-xs font-bold text-slate-800"
+                >
+                  Mô tả ngắn (tùy chọn)
+                </label>
+                <input
+                  id="vocab-folder-desc-input"
+                  type="text"
+                  maxLength={240}
+                  value={folderDescInput}
+                  onChange={(e) => setFolderDescInput(e.target.value)}
+                  placeholder="Gom các học phần cùng chủ đề để ôn nhanh..."
+                  className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFolderModal(null)}
+                  disabled={folderSubmitting}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:text-sm"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={folderSubmitting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-800 disabled:opacity-60 sm:text-sm"
+                >
+                  {folderSubmitting && (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {folderModal.mode === 'create' ? 'Tạo thư mục' : 'Lưu thay đổi'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Decks to Folder Modal (click-outside + Escape closes) */}
+      {assignFolder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-folder-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !assignSubmitting) {
+              setAssignFolder(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl animate-modal-in">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div className="min-w-0">
+                <h2
+                  id="assign-folder-title"
+                  className="truncate text-base font-bold text-slate-900"
+                >
+                  Chọn học phần cho “{assignFolder.name}”
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Tích chọn các học phần bạn muốn bỏ vào thư mục này.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignFolder(null)}
+                disabled={assignSubmitting}
+                aria-label="Đóng bảng chọn học phần"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {assignError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-900"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                  <span>{assignError}</span>
+                </div>
+              )}
+
+              {userDecks.length === 0 ? (
+                <p className="py-6 text-center text-sm text-slate-500">
+                  Bạn chưa có học phần cá nhân nào để thêm vào thư mục.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                  {userDecks.map((d) => {
+                    const checked = Boolean(assignSelectedIds[d.id]);
+                    const otherFolderName =
+                      d.folder_id && d.folder_id !== assignFolder.id
+                        ? folderNameById.get(d.folder_id)
+                        : null;
+                    return (
+                      <label
+                        key={d.id}
+                        className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-slate-50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setAssignSelectedIds((prev) => ({
+                              ...prev,
+                              [d.id]: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-700"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-bold text-slate-900">
+                            {d.title}
+                          </p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span>{d.cardCount} thuật ngữ</span>
+                            {otherFolderName && (
+                              <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                                Đang ở: {otherFolderName}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+              <span className="text-xs font-semibold text-slate-600">
+                Đã chọn{' '}
+                <strong className="text-indigo-700">
+                  {Object.values(assignSelectedIds).filter(Boolean).length}
+                </strong>{' '}
+                học phần
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAssignFolder(null)}
+                  disabled={assignSubmitting}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:text-sm"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveAssignDecks()}
+                  disabled={assignSubmitting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-800 disabled:opacity-60 sm:text-sm"
+                >
+                  {assignSubmitting && (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>Lưu thư mục</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
+function DeckSummaryCard({
+  deck,
+  folders = [],
+  folderName = null,
+  busy = false,
+  onMoveFolder,
+  onDeleteDeck,
+}: {
+  deck: VocabDeckSummary;
+  folders?: VocabFolder[];
+  folderName?: string | null;
+  busy?: boolean;
+  onMoveFolder?: (nextFolderId: string | null) => void;
+  onDeleteDeck?: () => void;
+}) {
   const learnedCount =
     deck.learnedCount ?? Math.max(deck.masteredCount, deck.knownCount);
   const learningCount = deck.learningCount ?? 0;
@@ -221,7 +1257,13 @@ function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
             <BookMarked className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
             {deck.cardCount} thuật ngữ
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {folderName && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200/80">
+                <Folder className="h-3 w-3" aria-hidden="true" />
+                <span className="max-w-[120px] truncate">{folderName}</span>
+              </span>
+            )}
             {deck.starredCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 ring-1 ring-amber-200">
                 <Star className="h-3 w-3 fill-amber-500 text-amber-500" aria-hidden="true" />
@@ -234,7 +1276,7 @@ function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
           </div>
         </div>
 
-        <Link href={`/vocab/${deck.slug}`} className="group block mt-3">
+        <Link href={`/vocab/${deck.slug}`} className="group mt-3 block">
           <h3 className="text-lg font-bold text-slate-900 group-hover:text-teal-800">
             {deck.title}
           </h3>
@@ -272,8 +1314,54 @@ function DeckSummaryCard({ deck }: { deck: VocabDeckSummary }) {
         </div>
       </div>
 
+      {/* Personal Deck Quick Organize & Delete Controls */}
+      {!deck.is_system && (onMoveFolder || onDeleteDeck) && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          {folders.length > 0 && onMoveFolder ? (
+            <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-xs text-slate-600">
+              <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
+              <span className="sr-only">Thư mục của {deck.title}</span>
+              <select
+                value={deck.folder_id ?? ''}
+                disabled={busy}
+                onChange={(e) => onMoveFolder(e.target.value || null)}
+                className="max-w-[200px] truncate rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-300 disabled:opacity-50"
+              >
+                <option value="">Chưa xếp thư mục</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="text-[11px] text-slate-400">
+              Tạo thư mục ở trên để phân loại
+            </span>
+          )}
+
+          {onDeleteDeck && (
+            <button
+              type="button"
+              onClick={onDeleteDeck}
+              disabled={busy}
+              aria-label={`Xóa học phần ${deck.title}`}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+            >
+              {busy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Xóa bộ</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Quick Study Actions */}
-      <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-4">
+      <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3.5">
         <Link
           href={`/vocab/${deck.slug}/flashcards`}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white transition hover:bg-teal-800"

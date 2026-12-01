@@ -35,11 +35,16 @@ async function SkillExercisesContent({
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
         <div className="mb-6">
-          <span
-            className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${meta.badgeBg} ${meta.badgeText}`}
-          >
-            IELTS Academic • {meta.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${meta.badgeBg} ${meta.badgeText}`}
+            >
+              IELTS Academic • {meta.label}
+            </span>
+            <span className="rounded-full bg-slate-200/80 px-3 py-1 text-xs font-bold text-slate-700">
+              {exercises.length} bài luyện
+            </span>
+          </div>
           <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Danh sách bài luyện {meta.label} ({meta.viLabel})
           </h1>

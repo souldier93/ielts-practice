@@ -49,7 +49,12 @@ export default async function DashboardPage() {
 
   const latestMockInProgress =
     mockAttempts.find((a) => a.status === 'in_progress') ?? null;
-  const featuredMockTest = MOCK_TESTS[0] ?? null;
+  const featuredMockTest =
+    (latestMockInProgress
+      ? MOCK_TESTS.find((t) => t.slug === latestMockInProgress.test_slug)
+      : null) ??
+    MOCK_TESTS[0] ??
+    null;
 
   const totalVocabCards = vocabDecks.reduce((acc, d) => acc + d.cardCount, 0);
   const totalStarredCards = vocabDecks.reduce((acc, d) => acc + d.starredCount, 0);
@@ -210,7 +215,7 @@ export default async function DashboardPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 text-xs font-bold text-emerald-800">
                     <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Full Test & Giải đề chi tiết • 80 câu + 2 Writing
+                    Kho Full Test & Giải đề • {MOCK_TESTS.length} đề trọn bộ
                   </span>
                   {latestMockInProgress && (
                     <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900">
@@ -238,10 +243,10 @@ export default async function DashboardPage() {
                   {latestMockInProgress ? 'Tiếp tục Full Test' : 'Thi thử Full Test'}
                 </Link>
                 <Link
-                  href={`/mock-tests/${featuredMockTest.slug}/solutions`}
+                  href="/mock-tests"
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100"
                 >
-                  Xem giải đề chi tiết →
+                  Xem cả {MOCK_TESTS.length} đề Full Test →
                 </Link>
               </div>
             </div>

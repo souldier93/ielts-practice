@@ -23,13 +23,16 @@ import {
 import {
   clearLearnSession,
   clearLocalDeckModeProgress,
+  combineUserAndGuestLocalStores,
   computeLearnResumeState,
   getVocabStorageUserKey,
+  markLocalDeckResetSynced,
   mergeRemoteAndLocalCardProgress,
+  persistVocabCardProgress,
   readLearnSession,
   readLocalDeckProgress,
+  syncLocalVocabProgressToServer,
   writeLearnSession,
-  writeLocalCardProgressPatch,
   type LearnRoundOutcome,
 } from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
@@ -39,6 +42,7 @@ import {
   pickAnswerLanguage,
   pickQuestionKind,
   selectNextLearnRound,
+  splitPartOfSpeechAndPhonetic,
 } from '@/lib/vocab-utils';
 import type {
   LearnOptions,
@@ -63,7 +67,13 @@ export function LearnClient({
   isLoggedIn,
   userId = null,
 }: LearnClientProps) {
-  const userKey = getVocabStorageUserKey(userId);
+  const [liveAuth, setLiveAuth] = useState<{
+    isLoggedIn: boolean;
+    userId: string | null;
+  }>({ isLoggedIn, userId });
+  const effectiveLoggedIn = isLoggedIn || liveAuth.isLoggedIn;
+  const effectiveUserId = userId ?? liveAuth.userId;
+  const userKey = getVocabStorageUserKey(effectiveUserId);
   const initialResume = useMemo(
     () =>
       computeLearnResumeState(initialCards, {
@@ -82,6 +92,8 @@ export function LearnClient({
   );
   const [showOptionsModal, setShowOptionsModal] = useState(false);
   const [showModeMenu, setShowModeMenu] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Round session state
   const [roundCardIds, setRoundCardIds] = useState<string[]>(
@@ -120,19 +132,33 @@ export function LearnClient({
     [deck.id, initialStarredOnly, userKey]
   );
 
-  // Reconcile on mount with localStorage mid-round snapshot + fresh DB progress (defeats Next.js Router Cache & supports guest mode)
+  // Reconcile on mount with localStorage mid-round snapshot (including guest migration & pending retries) + fresh DB progress
   useEffect(() => {
     let cancelled = false;
 
-    const applyMergedState = (remoteRows: VocabCardProgress[] | null) => {
+    const applyMergedState = (
+      remoteRows: VocabCardProgress[] | null,
+      targetUserKey: string
+    ) => {
       if (cancelled || hasUserActedRef.current) return;
-      const localStore = readLocalDeckProgress(userKey, deck.id);
+      const primaryStore = readLocalDeckProgress(targetUserKey, deck.id);
+      const localStore =
+        targetUserKey !== 'guest'
+          ? combineUserAndGuestLocalStores(
+              primaryStore,
+              readLocalDeckProgress('guest', deck.id)
+            )
+          : primaryStore;
       const mergedCards = mergeRemoteAndLocalCardProgress(
         initialCards,
         remoteRows,
         localStore
       );
-      const snapshot = readLearnSession(userKey, deck.id, initialStarredOnly);
+      const snapshot =
+        readLearnSession(targetUserKey, deck.id, initialStarredOnly) ??
+        (targetUserKey !== 'guest'
+          ? readLearnSession('guest', deck.id, initialStarredOnly)
+          : null);
       const resumed = computeLearnResumeState(mergedCards, {
         initialStarredOnly,
         snapshot,
@@ -149,27 +175,87 @@ export function LearnClient({
     };
 
     const frame = window.requestAnimationFrame(() => {
-      applyMergedState(null);
+      applyMergedState(null, userKey);
     });
 
-    if (isLoggedIn) {
-      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
-        cache: 'no-store',
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && Array.isArray(data.progress)) {
-            applyMergedState(data.progress as VocabCardProgress[]);
+    const fetchAndSync = async () => {
+      try {
+        const res = await fetch(
+          `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data || !Array.isArray(data.progress)) return;
+
+        const remoteRows = data.progress as VocabCardProgress[];
+        if (data.authenticated && data.userId) {
+          const resolvedUid = String(data.userId);
+          setLiveAuth((prev) =>
+            prev.isLoggedIn && prev.userId === resolvedUid
+              ? prev
+              : { isLoggedIn: true, userId: resolvedUid }
+          );
+
+          const syncRes = await syncLocalVocabProgressToServer(resolvedUid, {
+            deckId: deck.id,
+            remoteRows,
+          });
+          if (cancelled) return;
+          setSyncWarning(
+            syncRes.failed
+              ? 'Đã lưu tạm tiến độ trên máy — sẽ tự đồng bộ lại khi kết nối ổn định.'
+              : null
+          );
+
+          if (syncRes.syncedCount > 0) {
+            const freshRes = await fetch(
+              `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+              { cache: 'no-store' }
+            );
+            const freshData = freshRes.ok
+              ? await freshRes.json().catch(() => null)
+              : null;
+            if (!cancelled && Array.isArray(freshData?.progress)) {
+              applyMergedState(
+                freshData.progress as VocabCardProgress[],
+                resolvedUid
+              );
+              return;
+            }
           }
-        })
-        .catch(() => {});
-    }
+
+          applyMergedState(remoteRows, resolvedUid);
+        } else {
+          applyMergedState(null, 'guest');
+        }
+      } catch {
+        // Keep localStorage state intact when offline/restarting
+      }
+    };
+
+    void fetchAndSync();
+
+    const handleRetryPending = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (effectiveUserId) {
+        void syncLocalVocabProgressToServer(effectiveUserId, {
+          deckId: deck.id,
+        }).then((r) => {
+          if (!cancelled && !r.failed) setSyncWarning(null);
+        });
+      }
+    };
+    window.addEventListener('online', handleRetryPending);
+    document.addEventListener('visibilitychange', handleRetryPending);
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
+      window.removeEventListener('online', handleRetryPending);
+      document.removeEventListener('visibilitychange', handleRetryPending);
     };
-  }, [deck.id, initialCards, initialStarredOnly, isLoggedIn, userKey]);
+  }, [deck.id, effectiveUserId, initialCards, initialStarredOnly, userKey]);
 
   const cardMap = useMemo(
     () => new Map(cards.map((c) => [c.id, c])),
@@ -237,31 +323,23 @@ export function LearnClient({
       },
       localCounts?: { correct_count?: number; wrong_count?: number }
     ) => {
-      writeLocalCardProgressPatch(userKey, deck.id, cardId, {
-        ...(typeof patch.is_starred === 'boolean'
-          ? { is_starred: patch.is_starred }
-          : {}),
-        ...(patch.learn_status ? { learn_status: patch.learn_status } : {}),
-        ...(typeof localCounts?.correct_count === 'number'
-          ? { correct_count: localCounts.correct_count }
-          : {}),
-        ...(typeof localCounts?.wrong_count === 'number'
-          ? { wrong_count: localCounts.wrong_count }
-          : {}),
+      void persistVocabCardProgress({
+        userKey,
+        isLoggedIn: effectiveLoggedIn,
+        deckId: deck.id,
+        cardId,
+        patch,
+        localCounts,
+      }).then(({ ok }) => {
+        if (!effectiveLoggedIn) return;
+        setSyncWarning(
+          ok
+            ? null
+            : 'Đã lưu tạm tiến độ trên máy — sẽ tự đồng bộ lại khi kết nối ổn định.'
+        );
       });
-      if (!isLoggedIn) return;
-      void fetch('/api/vocab/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        keepalive: true,
-        body: JSON.stringify({
-          cardId,
-          deckId: deck.id,
-          ...patch,
-        }),
-      }).catch(() => {});
     },
-    [deck.id, isLoggedIn, userKey]
+    [deck.id, effectiveLoggedIn, userKey]
   );
 
   const toggleStar = useCallback(
@@ -516,13 +594,25 @@ export function LearnClient({
 
   const handleRestartLearn = useCallback(async () => {
     hasUserActedRef.current = true;
-    clearLocalDeckModeProgress(userKey, deck.id, 'learn');
+    const resetAt = clearLocalDeckModeProgress(userKey, deck.id, 'learn', {
+      pendingSync: effectiveLoggedIn,
+    });
     clearLearnSession(userKey, deck.id);
-    if (isLoggedIn) {
-      await fetch(
-        `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=learn`,
-        { method: 'DELETE', keepalive: true }
-      ).catch(() => {});
+    if (effectiveLoggedIn) {
+      try {
+        const res = await fetch(
+          `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=learn`,
+          { method: 'DELETE', keepalive: true }
+        );
+        if (res.ok) {
+          markLocalDeckResetSynced(userKey, deck.id, 'learn', resetAt);
+          setSyncWarning(null);
+        }
+      } catch {
+        setSyncWarning(
+          'Đã đặt lại cục bộ — sẽ tự đồng bộ lại khi kết nối ổn định.'
+        );
+      }
     }
     const resetCards = cards.map((c) => ({
       ...c,
@@ -531,7 +621,7 @@ export function LearnClient({
     setCards(resetCards);
     setShowOptionsModal(false);
     startNextRound(resetCards, options);
-  }, [cards, deck.id, isLoggedIn, options, startNextRound, userKey]);
+  }, [cards, deck.id, effectiveLoggedIn, options, startNextRound, userKey]);
 
   function openOptions() {
     setDraftOptions(options);
@@ -548,9 +638,31 @@ export function LearnClient({
     startNextRound(cards, safeOpts);
   }
 
+  // Close mode switcher dropdown when clicking outside
+  useEffect(() => {
+    if (!showModeMenu) return;
+    function onMouseDown(e: MouseEvent) {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setShowModeMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [showModeMenu]);
+
   // Keyboard shortcuts: Checkpoint "Nhấn phím bất kỳ để tiếp tục", MC 1-4, Flashcard flip
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (showOptionsModal) {
+          setShowOptionsModal(false);
+          return;
+        }
+        if (showModeMenu) {
+          setShowModeMenu(false);
+          return;
+        }
+      }
       if (showOptionsModal) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -593,6 +705,7 @@ export function LearnClient({
     mcChoices,
     phase,
     questionKind,
+    showModeMenu,
     showOptionsModal,
     startNextRound,
     totalPoolCount,
@@ -654,7 +767,7 @@ export function LearnClient({
         <div className="flex w-full items-center justify-between gap-2 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:items-center sm:gap-3">
           <div className="flex items-center gap-1.5 justify-self-start sm:gap-2">
             <Link
-              href={isLoggedIn ? '/dashboard' : '/'}
+              href={effectiveLoggedIn ? '/dashboard' : '/'}
               aria-label="Trở về trang chủ"
               title="Trở về trang chủ"
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition sm:px-3 sm:text-sm ${controlBtn}`}
@@ -663,7 +776,7 @@ export function LearnClient({
               <span className="hidden sm:inline">Trang chủ</span>
             </Link>
 
-            <div className="relative">
+            <div ref={modeMenuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowModeMenu((o) => !o)}
@@ -717,7 +830,7 @@ export function LearnClient({
                     Kho từ vựng
                   </Link>
                   <Link
-                    href={isLoggedIn ? '/dashboard' : '/'}
+                    href={effectiveLoggedIn ? '/dashboard' : '/'}
                     className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
                       darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
                     }`}
@@ -769,6 +882,14 @@ export function LearnClient({
 
       {/* Main Content */}
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6 sm:px-6">
+        {syncWarning && (
+          <div
+            role="status"
+            className="mx-auto mb-3 w-full max-w-3xl rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-center text-xs font-semibold text-amber-300"
+          >
+            {syncWarning}
+          </div>
+        )}
         {phase === 'question' && activeCard ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center">
             {/* Segmented Progress Bar with Mastered (green) + Learning (amber) + live % */}
@@ -900,11 +1021,31 @@ export function LearnClient({
                     <span className="text-3xl font-bold sm:text-4xl">
                       {promptText}
                     </span>
-                    {answerLang === 'vi' && activeCard.phonetic && (
-                      <span className="mt-1.5 font-mono text-sm opacity-70">
-                        {activeCard.phonetic}
-                      </span>
-                    )}
+                    {answerLang === 'vi' && activeCard.phonetic && (() => {
+                      const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                        activeCard.phonetic
+                      );
+                      return (
+                        <span className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                          {partOfSpeech && (
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                                darkStudyTheme
+                                  ? 'bg-indigo-400/20 text-indigo-200 ring-1 ring-indigo-300/30'
+                                  : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                              }`}
+                            >
+                              {partOfSpeech}
+                            </span>
+                          )}
+                          {ipa && (
+                            <span className="font-mono text-sm opacity-75">
+                              {ipa}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
 
                     {cardRevealed ? (
                       <div className="mt-6 w-full max-w-lg border-t border-current/15 pt-5">
@@ -992,11 +1133,31 @@ export function LearnClient({
 
                 <div className="my-6">
                   <p className="text-2xl font-bold sm:text-3xl">{promptText}</p>
-                  {answerLang === 'vi' && activeCard.phonetic && (
-                    <p className="mt-1 font-mono text-sm opacity-75">
-                      {activeCard.phonetic}
-                    </p>
-                  )}
+                  {answerLang === 'vi' && activeCard.phonetic && (() => {
+                    const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                      activeCard.phonetic
+                    );
+                    return (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        {partOfSpeech && (
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                              darkStudyTheme
+                                ? 'bg-indigo-400/20 text-indigo-200 ring-1 ring-indigo-300/30'
+                                : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                            }`}
+                          >
+                            {partOfSpeech}
+                          </span>
+                        )}
+                        {ipa && (
+                          <span className="font-mono text-sm opacity-75">
+                            {ipa}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <p className="mb-3 text-xs font-bold uppercase tracking-wide opacity-75">
@@ -1060,17 +1221,29 @@ export function LearnClient({
                     </button>
                   ) : (
                     <>
-                      <p
-                        className={`text-sm font-bold ${
-                          answerFeedback.correct
-                            ? 'text-emerald-400'
-                            : 'text-amber-400'
-                        }`}
-                      >
-                        {answerFeedback.correct
-                          ? 'Chính xác! Rất tốt.'
-                          : `Chưa đúng — Đáp án: ${answerFeedback.expectedText}`}
-                      </p>
+                      <div className="space-y-1">
+                        <p
+                          className={`text-sm font-bold ${
+                            answerFeedback.correct
+                              ? 'text-emerald-400'
+                              : 'text-amber-400'
+                          }`}
+                        >
+                          {answerFeedback.correct
+                            ? 'Chính xác! Rất tốt.'
+                            : `Chưa đúng — Đáp án: ${answerFeedback.expectedText}`}
+                        </p>
+                        {answerLang === 'en' && activeCard.phonetic && (
+                          <p className="font-mono text-xs opacity-75">
+                            {activeCard.phonetic}
+                          </p>
+                        )}
+                        {activeCard.example && (
+                          <p className="text-xs italic opacity-85">
+                            “{activeCard.example}”
+                          </p>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={advanceQuestion}
@@ -1129,11 +1302,31 @@ export function LearnClient({
 
                 <div className="my-6">
                   <p className="text-2xl font-bold sm:text-3xl">{promptText}</p>
-                  {answerLang === 'vi' && activeCard.phonetic && (
-                    <p className="mt-1 font-mono text-sm opacity-75">
-                      {activeCard.phonetic}
-                    </p>
-                  )}
+                  {answerLang === 'vi' && activeCard.phonetic && (() => {
+                    const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                      activeCard.phonetic
+                    );
+                    return (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        {partOfSpeech && (
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                              darkStudyTheme
+                                ? 'bg-indigo-400/20 text-indigo-200 ring-1 ring-indigo-300/30'
+                                : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                            }`}
+                          >
+                            {partOfSpeech}
+                          </span>
+                        )}
+                        {ipa && (
+                          <span className="font-mono text-sm opacity-75">
+                            {ipa}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <form onSubmit={handleWrittenSubmit} className="space-y-4">
@@ -1200,6 +1393,16 @@ export function LearnClient({
                           {answerFeedback.expectedText}
                         </strong>
                       </p>
+                      {answerLang === 'en' && activeCard.phonetic && (
+                        <p className="mt-1 font-mono text-xs opacity-80">
+                          {activeCard.phonetic}
+                        </p>
+                      )}
+                      {activeCard.example && (
+                        <p className="mt-1.5 text-xs italic opacity-85">
+                          “{activeCard.example}”
+                        </p>
+                      )}
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                         {answerFeedback.canOverride ? (
                           <button
@@ -1404,6 +1607,11 @@ export function LearnClient({
           role="dialog"
           aria-modal="true"
           aria-labelledby="learn-options-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowOptionsModal(false);
+            }
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
         >
           <div

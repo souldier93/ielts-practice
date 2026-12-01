@@ -1,6 +1,7 @@
+import { IMPORTED_EXERCISES } from './imported-exercises';
 import type { Exercise } from './types';
 
-export const SAMPLE_EXERCISES: Exercise[] = [
+const CORE_SAMPLE_EXERCISES: Exercise[] = [
   // =========================================================================
   // 1. LISTENING - Exercise 1 (Sample)
   // =========================================================================
@@ -1118,6 +1119,11 @@ export const SAMPLE_EXERCISES: Exercise[] = [
       ],
     },
   },
+];
+
+export const SAMPLE_EXERCISES: Exercise[] = [
+  ...CORE_SAMPLE_EXERCISES,
+  ...IMPORTED_EXERCISES,
 ];
 
 export function getSampleExercisesBySkill(skill: Exercise['skill']): Exercise[] {

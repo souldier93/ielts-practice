@@ -1,17 +1,54 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { after, NextResponse, type NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
-import { getVocabDecksForUser } from '@/lib/vocab-data';
+import {
+  getVocabDecksForUserWithStatus,
+  getVocabFoldersForUser,
+} from '@/lib/vocab-data';
+import {
+  cardNeedsEnrichment,
+  enrichParsedVocabRows,
+} from '@/lib/vocab-enrich';
+import {
+  enrichAndPersistDeckCards,
+  type PersistedCardToEnrich,
+} from '@/lib/vocab-enrich-server';
 import { slugifyDeckTitle } from '@/lib/vocab-utils';
 import type { ParsedVocabRow } from '@/lib/vocab-types';
 
+const INLINE_ENRICH_MAX_CARDS = 15;
+
 export async function GET() {
   const supabase = await createSupabaseServerClient();
-  const user = supabase
-    ? (await supabase.auth.getUser()).data.user
-    : null;
-  const decks = await getVocabDecksForUser(user?.id ?? null);
+  let user: { id: string } | null = null;
+  let authReachable = true;
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (error && (error.status === 0 || error.name === 'AuthRetryableFetchError')) {
+        authReachable = false;
+      } else {
+        user = data.user;
+      }
+    } catch {
+      authReachable = false;
+    }
+  }
+
+  const [{ decks, source, progressLoaded }, folders] = await Promise.all([
+    getVocabDecksForUserWithStatus(user?.id ?? null),
+    getVocabFoldersForUser(user?.id ?? null),
+  ]);
+
   return NextResponse.json(
-    { decks },
+    {
+      decks,
+      folders,
+      authenticated: Boolean(user),
+      userId: user?.id ?? null,
+      progressLoaded: authReachable && progressLoaded,
+      source,
+    },
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }
@@ -63,12 +100,33 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const rawFolderId =
+    typeof body?.folderId === 'string' ? body.folderId.trim() : '';
+  let resolvedFolderId: string | null = null;
+  if (rawFolderId) {
+    const { data: ownedFolder } = await supabase
+      .from('vocab_folders')
+      .select('id')
+      .eq('id', rawFolderId)
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (!ownedFolder) {
+      return NextResponse.json(
+        { error: 'Thư mục đích không tồn tại hoặc không thuộc tài khoản của bạn.' },
+        { status: 404 }
+      );
+    }
+    resolvedFolderId = ownedFolder.id;
+  }
+
   const slug = slugifyDeckTitle(title);
 
   const { data: deck, error: deckErr } = await supabase
     .from('vocab_decks')
     .insert({
       user_id: user.id,
+      folder_id: resolvedFolderId,
       slug,
       title,
       description,
@@ -86,12 +144,17 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const cardRows = validCards.map((c, idx) => ({
+  const enrichInline = validCards.length <= INLINE_ENRICH_MAX_CARDS;
+  const preparedCards = enrichInline
+    ? await enrichParsedVocabRows(validCards, { concurrency: 8 })
+    : validCards;
+
+  const cardRows = preparedCards.map((c, idx) => ({
     deck_id: deck.id,
     term: c.term,
     definition: c.definition,
-    phonetic: c.phonetic,
-    example: c.example,
+    phonetic: c.phonetic ?? '',
+    example: c.example ?? '',
     order_index: idx + 1,
   }));
 
@@ -104,6 +167,24 @@ export async function POST(request: NextRequest) {
     // Clean up empty deck on partial failure
     await supabase.from('vocab_decks').delete().eq('id', deck.id);
     return NextResponse.json({ error: cardsErr.message }, { status: 500 });
+  }
+
+  if (!enrichInline && Array.isArray(insertedCards)) {
+    const pendingBg = (insertedCards as PersistedCardToEnrich[]).filter((c) =>
+      cardNeedsEnrichment(c)
+    );
+    if (pendingBg.length > 0) {
+      after(async () => {
+        try {
+          await enrichAndPersistDeckCards(supabase, pendingBg, {
+            chunkSize: 25,
+            concurrency: 8,
+          });
+        } catch {
+          // Non-fatal; deck page auto-enriches remaining cards cleanly
+        }
+      });
+    }
   }
 
   return NextResponse.json(

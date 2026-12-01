@@ -3,11 +3,17 @@ import { Loader2 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { VocabHubClient } from '@/components/vocab/VocabHubClient';
 import { getCurrentUser } from '@/lib/data';
-import { getVocabDecksForUser } from '@/lib/vocab-data';
+import {
+  getVocabDecksForUser,
+  getVocabFoldersForUser,
+} from '@/lib/vocab-data';
 
 async function VocabHubContent() {
   const user = await getCurrentUser();
-  const decks = await getVocabDecksForUser(user?.id ?? null);
+  const [decks, folders] = await Promise.all([
+    getVocabDecksForUser(user?.id ?? null),
+    getVocabFoldersForUser(user?.id ?? null),
+  ]);
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">
@@ -15,6 +21,7 @@ async function VocabHubContent() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
         <VocabHubClient
           decks={decks}
+          initialFolders={folders}
           isLoggedIn={Boolean(user)}
           userId={user?.id ?? null}
         />

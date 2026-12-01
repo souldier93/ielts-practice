@@ -239,6 +239,67 @@ describe('Supabase RLS Multi-Account Isolation (Database & Storage)', () => {
       .eq('deck_id', deckA.id);
     expect(bReadsProgA).toEqual([]);
 
+    // 5b. Vocabulary Folders RLS Isolation + ON DELETE SET NULL + Card Delete Isolation
+    const { data: folderA, error: folderAErr } = await clientA
+      .from('vocab_folders')
+      .insert({
+        user_id: userAId,
+        name: `IELTS Folder ${ts}`,
+        description: 'Private study folder',
+      })
+      .select('*')
+      .single();
+    expect(folderAErr).toBeNull();
+    expect(folderA?.id).toBeTruthy();
+
+    const { error: moveDeckAErr } = await clientA
+      .from('vocab_decks')
+      .update({ folder_id: folderA.id })
+      .eq('id', deckA.id);
+    expect(moveDeckAErr).toBeNull();
+
+    // User B cannot read or delete User A's folder or User A's card
+    const { data: bReadsFolderA } = await clientB
+      .from('vocab_folders')
+      .select('*')
+      .eq('id', folderA.id);
+    expect(bReadsFolderA).toEqual([]);
+
+    const { count: bDelFolderCount } = await clientB
+      .from('vocab_folders')
+      .delete({ count: 'exact' })
+      .eq('id', folderA.id);
+    expect(bDelFolderCount ?? 0).toBe(0);
+
+    const { count: bDelCardCount } = await clientB
+      .from('vocab_cards')
+      .delete({ count: 'exact' })
+      .eq('id', cardA.id);
+    expect(bDelCardCount ?? 0).toBe(0);
+
+    // Deleting User A's folder preserves User A's deck with folder_id = null
+    const { error: delFolderAErr } = await clientA
+      .from('vocab_folders')
+      .delete()
+      .eq('id', folderA.id);
+    expect(delFolderAErr).toBeNull();
+
+    const { data: deckAAfterFolderDel } = await clientA
+      .from('vocab_decks')
+      .select('id, folder_id')
+      .eq('id', deckA.id)
+      .single();
+    expect(deckAAfterFolderDel?.id).toBe(deckA.id);
+    expect(deckAAfterFolderDel?.folder_id).toBeNull();
+
+    // User A can delete their own card cleanly
+    const { error: delCardAErr, count: delCardACount } = await clientA
+      .from('vocab_cards')
+      .delete({ count: 'exact' })
+      .eq('id', cardA.id);
+    expect(delCardAErr).toBeNull();
+    expect(delCardACount).toBe(1);
+
     // 6. Mock Test Attempts RLS Isolation: User A full mock attempt is invisible to User B
     const { data: mockA, error: mockAErr } = await clientA
       .from('mock_test_attempts')

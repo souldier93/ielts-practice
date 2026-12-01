@@ -104,6 +104,7 @@ export interface WritingChartData {
   categories: string[];
   maxValue: number;
   series: WritingChartSeries[];
+  tableTitle?: string;
   tableHeaders: string[];
   tableRows: (string | number)[][];
 }

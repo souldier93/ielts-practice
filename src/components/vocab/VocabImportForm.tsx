@@ -1,6 +1,6 @@
 'use client';
 
-import { ChangeEvent, FormEvent, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,12 +16,14 @@ import {
   parseVocabImportText,
   type TermDelimiterMode,
 } from '@/lib/vocab-utils';
-import type { ParsedVocabRow } from '@/lib/vocab-types';
+import type { ParsedVocabRow, VocabFolder } from '@/lib/vocab-types';
 
 interface VocabImportFormProps {
   mode: 'create_deck' | 'add_to_deck';
   deckId?: string;
   deckTitle?: string;
+  folders?: VocabFolder[];
+  defaultFolderId?: string | null;
   onSuccess: (createdSlugOrCount: { deckSlug?: string; addedCount: number }) => void;
   onCancel: () => void;
 }
@@ -38,12 +40,17 @@ export function VocabImportForm({
   mode,
   deckId,
   deckTitle,
+  folders = [],
+  defaultFolderId = null,
   onSuccess,
   onCancel,
 }: VocabImportFormProps) {
   const [tab, setTab] = useState<'import' | 'manual'>('import');
   const [title, setTitle] = useState(deckTitle ?? '');
   const [description, setDescription] = useState('');
+  const [selectedFolderId, setSelectedFolderId] = useState(
+    defaultFolderId ?? ''
+  );
 
   // Import state
   const [rawText, setRawText] = useState('');
@@ -170,6 +177,7 @@ export function VocabImportForm({
           ? {
               title: title.trim(),
               description: description.trim(),
+              folderId: selectedFolderId || null,
               cards: activeCards,
             }
           : { cards: activeCards };
@@ -197,11 +205,26 @@ export function VocabImportForm({
     }
   }
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCancel, submitting]);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="vocab-import-title"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !submitting) {
+          onCancel();
+        }
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-6"
     >
       <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl animate-modal-in">
@@ -277,6 +300,29 @@ export function VocabImportForm({
                     className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 sm:text-sm"
                   />
                 </div>
+                {folders.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="deck-folder-select"
+                      className="block text-sm font-semibold text-slate-800"
+                    >
+                      Lưu vào thư mục (tùy chọn)
+                    </label>
+                    <select
+                      id="deck-folder-select"
+                      value={selectedFolderId}
+                      onChange={(e) => setSelectedFolderId(e.target.value)}
+                      className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900"
+                    >
+                      <option value="">Chưa xếp thư mục</option>
+                      {folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
 

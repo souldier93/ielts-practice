@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useState } from 'react';
 import { AlertCircle, BookOpen, Loader2 } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { syncLocalVocabProgressToServer } from '@/lib/vocab-session';
 
 function LoginFormInner() {
   const router = useRouter();
@@ -53,7 +54,7 @@ function LoginFormInner() {
 
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: trimmedEmail,
         password,
       });
@@ -65,6 +66,13 @@ function LoginFormInner() {
           setFormError(`Đăng nhập không thành công: ${error.message}`);
         }
         return;
+      }
+
+      if (data.user?.id) {
+        await Promise.race([
+          syncLocalVocabProgressToServer(data.user.id),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]).catch(() => {});
       }
 
       const safeTarget = nextPath.startsWith('/') ? nextPath : '/dashboard';

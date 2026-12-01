@@ -19,19 +19,60 @@ export async function PATCH(
   }
 
   const body = await request.json().catch(() => null);
-  const title = String(body?.title ?? '').trim();
-  const description = String(body?.description ?? '').trim();
+  const hasTitleField = body && Object.prototype.hasOwnProperty.call(body, 'title');
+  const hasDescField = body && Object.prototype.hasOwnProperty.call(body, 'description');
+  const hasFolderField = body && Object.prototype.hasOwnProperty.call(body, 'folderId');
 
-  if (!title) {
+  const patch: Record<string, unknown> = {};
+
+  if (hasTitleField) {
+    const title = String(body?.title ?? '').trim();
+    if (!title) {
+      return NextResponse.json(
+        { error: 'Tên bộ từ vựng không được để trống.' },
+        { status: 400 }
+      );
+    }
+    patch.title = title;
+  }
+
+  if (hasDescField) {
+    patch.description = String(body?.description ?? '').trim();
+  }
+
+  if (hasFolderField) {
+    const rawFolderId = body?.folderId;
+    if (rawFolderId === null || rawFolderId === '') {
+      patch.folder_id = null;
+    } else {
+      const folderId = String(rawFolderId).trim();
+      const { data: ownedFolder } = await supabase
+        .from('vocab_folders')
+        .select('id')
+        .eq('id', folderId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (!ownedFolder) {
+        return NextResponse.json(
+          { error: 'Thư mục đích không tồn tại hoặc không thuộc tài khoản của bạn.' },
+          { status: 404 }
+        );
+      }
+      patch.folder_id = folderId;
+    }
+  }
+
+  if (Object.keys(patch).length === 0) {
     return NextResponse.json(
-      { error: 'Tên bộ từ vựng không được để trống.' },
+      { error: 'Không có thông tin nào cần cập nhật.' },
       { status: 400 }
     );
   }
 
   const { data: updated, error } = await supabase
     .from('vocab_decks')
-    .update({ title, description })
+    .update(patch)
     .eq('id', id)
     .eq('user_id', user.id)
     .eq('is_system', false)

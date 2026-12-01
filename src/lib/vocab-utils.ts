@@ -379,6 +379,31 @@ export function buildCardHint(text: string): string {
 }
 
 /**
+ * Splits a combined `phonetic` string such as `(adj) /spɒnˈteɪ.ni.əs/` into
+ * structured `{ partOfSpeech, ipa }` pieces for clean badge + monospace rendering.
+ * Plain IPA strings like `/siːs/` return `{ partOfSpeech: '', ipa: '/siːs/' }`.
+ */
+export function splitPartOfSpeechAndPhonetic(raw: string | null | undefined): {
+  partOfSpeech: string;
+  ipa: string;
+} {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return { partOfSpeech: '', ipa: '' };
+  }
+  const match = trimmed.match(/^\(([a-zA-Z.,/\s-]{1,20})\)\s*(.*)$/);
+  if (!match) {
+    return { partOfSpeech: '', ipa: trimmed };
+  }
+  const posInner = match[1].replace(/\s+/g, ' ').trim();
+  const rest = match[2].trim();
+  return {
+    partOfSpeech: posInner ? `(${posInner})` : '',
+    ipa: rest,
+  };
+}
+
+/**
  * Generates a URL-safe slug for a user-created deck.
  */
 export function slugifyDeckTitle(title: string): string {

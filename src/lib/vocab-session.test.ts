@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectUnsyncedVocabProgressItems,
+  combineUserAndGuestLocalStores,
   computeFlashcardResumeState,
   computeLearnResumeState,
   mergeDeckSummariesWithLocalProgress,
@@ -262,5 +264,158 @@ describe('mergeDeckSummariesWithLocalProgress', () => {
 
     expect(result[0].learnedCount).toBe(5);
     expect(result[0].learningCount).toBe(2);
+  });
+
+  it('never drops pending unsynced local writes even hours later after reboot when remote DB still has 0%', () => {
+    const now = Date.now();
+    const hoursAgo = now - 14 * 60 * 60 * 1000;
+
+    const result = mergeDeckSummariesWithLocalProgress(
+      [sampleDeck],
+      {
+        'deck-1': {
+          cards: {
+            c1: {
+              flashcard_status: 'known',
+              updatedAt: hoursAgo,
+              pendingSync: true,
+            },
+            c2: {
+              learn_status: 'mastered',
+              updatedAt: hoursAgo,
+              pendingSync: true,
+            },
+            c3: {
+              learn_status: 'learning',
+              is_starred: true,
+              updatedAt: hoursAgo,
+              pendingSync: true,
+            },
+          },
+        },
+      },
+      { isLoggedIn: true, fromFreshRemote: true, nowMs: now }
+    );
+
+    expect(result[0].learnedCount).toBe(2);
+    expect(result[0].learningCount).toBe(1);
+    expect(result[0].starredCount).toBe(1);
+  });
+});
+
+describe('guest-to-account migration & unsynced progress recovery', () => {
+  const deckUuid = '55555555-5555-4555-8555-555555555501';
+  const card1Uuid = '66666666-6666-4666-8666-666666666101';
+  const card2Uuid = '66666666-6666-4666-8666-666666666102';
+  const card3Uuid = '66666666-6666-4666-8666-666666666103';
+
+  it('combines anonymous guest progress into an authenticated user local store as pendingSync', () => {
+    const combined = combineUserAndGuestLocalStores(
+      { cards: {} },
+      {
+        cards: {
+          [card1Uuid]: {
+            flashcard_status: 'known',
+            updatedAt: 1000,
+          },
+          [card2Uuid]: {
+            learn_status: 'mastered',
+            is_starred: true,
+            updatedAt: 1000,
+          },
+        },
+      }
+    );
+
+    expect(combined.cards[card1Uuid]?.flashcard_status).toBe('known');
+    expect(combined.cards[card1Uuid]?.pendingSync).toBe(true);
+    expect(combined.cards[card2Uuid]?.learn_status).toBe('mastered');
+    expect(combined.cards[card2Uuid]?.is_starred).toBe(true);
+    expect(combined.cards[card2Uuid]?.pendingSync).toBe(true);
+  });
+
+  it('collects guest progress, pendingSync user writes, and legacy unsynced user entries missing from DB', () => {
+    const items = collectUnsyncedVocabProgressItems({
+      guestStoresByDeckId: {
+        [deckUuid]: {
+          cards: {
+            [card1Uuid]: {
+              flashcard_status: 'known',
+              updatedAt: 1000,
+            },
+          },
+        },
+      },
+      userStoresByDeckId: {
+        [deckUuid]: {
+          cards: {
+            [card2Uuid]: {
+              learn_status: 'mastered',
+              updatedAt: 2000,
+              pendingSync: true,
+            },
+            [card3Uuid]: {
+              flashcard_status: 'learning',
+              updatedAt: 1500, // Legacy entry (pendingSync undefined) missing from remote DB
+            },
+          },
+        },
+      },
+      remoteRowsByDeckId: {
+        [deckUuid]: [],
+      },
+    });
+
+    expect(items).toHaveLength(3);
+    expect(items.find((i) => i.cardId === card1Uuid)).toMatchObject({
+      deckId: deckUuid,
+      flashcard_status: 'known',
+      source: 'guest',
+    });
+    expect(items.find((i) => i.cardId === card2Uuid)).toMatchObject({
+      deckId: deckUuid,
+      learn_status: 'mastered',
+      source: 'user',
+    });
+    expect(items.find((i) => i.cardId === card3Uuid)).toMatchObject({
+      deckId: deckUuid,
+      flashcard_status: 'learning',
+      source: 'user',
+    });
+  });
+
+  it('preserves remote DB learn_status when only flashcards mode was reset locally', () => {
+    const baseCards = [makeCard('c1', 1)];
+    const merged = mergeRemoteAndLocalCardProgress(
+      baseCards,
+      [
+        {
+          card_id: 'c1',
+          deck_id: 'deck-1',
+          is_starred: true,
+          flashcard_status: 'known',
+          learn_status: 'mastered',
+          correct_count: 2,
+          wrong_count: 0,
+          updated_at: '2026-11-27T08:10:00.000Z',
+        },
+      ],
+      {
+        flashcardsResetAt: Date.parse('2026-11-27T08:15:00.000Z'),
+        cards: {
+          c1: {
+            flashcard_status: 'unseen',
+            flashcardUpdatedAt: Date.parse('2026-11-27T08:15:00.000Z'),
+            learn_status: 'learning', // Stale local learn status from earlier
+            learnUpdatedAt: Date.parse('2026-11-27T08:05:00.000Z'),
+            updatedAt: Date.parse('2026-11-27T08:05:00.000Z'),
+          },
+        },
+      }
+    );
+
+    expect(merged[0].flashcard_status).toBe('unseen'); // Flashcards reset honored
+    expect(merged[0].learn_status).toBe('mastered'); // Newer remote Learn status NOT clobbered!
+    expect(merged[0].is_starred).toBe(true);
   });
 });

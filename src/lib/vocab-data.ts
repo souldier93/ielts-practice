@@ -6,6 +6,7 @@ import type {
   VocabCardWithProgress,
   VocabDeck,
   VocabDeckSummary,
+  VocabFolder,
 } from './vocab-types';
 
 function mergeCardsWithProgress(
@@ -28,54 +29,97 @@ function mergeCardsWithProgress(
     });
 }
 
-export async function getVocabDecksForUser(
+function buildSampleDeckSummaries(): VocabDeckSummary[] {
+  return SAMPLE_VOCAB_BUNDLES.map((b) => ({
+    ...b.deck,
+    cardCount: b.cards.length,
+    starredCount: 0,
+    knownCount: 0,
+    masteredCount: 0,
+    learnedCount: 0,
+    learningCount: 0,
+  }));
+}
+
+export async function getVocabDecksForUserWithStatus(
   userId: string | null
-): Promise<VocabDeckSummary[]> {
+): Promise<{
+  decks: VocabDeckSummary[];
+  source: 'db' | 'fallback';
+  progressLoaded: boolean;
+}> {
   try {
     const supabase = await createSupabaseServerClient();
     if (!supabase) {
-      return SAMPLE_VOCAB_BUNDLES.map((b) => ({
-        ...b.deck,
-        cardCount: b.cards.length,
-        starredCount: 0,
-        knownCount: 0,
-        masteredCount: 0,
-      }));
+      return {
+        decks: buildSampleDeckSummaries(),
+        source: 'fallback',
+        progressLoaded: !userId,
+      };
     }
 
-    const { data: decks, error } = await supabase
+    const { data: rawDecks, error } = await supabase
       .from('vocab_decks')
-      .select('*')
+      .select('*, vocab_cards(count)')
       .order('is_system', { ascending: false })
       .order('updated_at', { ascending: false });
 
-    if (error || !decks || decks.length === 0) {
-      return SAMPLE_VOCAB_BUNDLES.map((b) => ({
-        ...b.deck,
-        cardCount: b.cards.length,
-        starredCount: 0,
-        knownCount: 0,
-        masteredCount: 0,
-      }));
+    if (error || !rawDecks || rawDecks.length === 0) {
+      return {
+        decks: buildSampleDeckSummaries(),
+        source: 'fallback',
+        progressLoaded: false,
+      };
     }
 
-    const deckIds = (decks as VocabDeck[]).map((d) => d.id);
-
-    const [{ data: cardRows }, { data: progressRows }] = await Promise.all([
-      supabase.from('vocab_cards').select('id, deck_id').in('deck_id', deckIds),
-      userId
-        ? supabase
-            .from('vocab_card_progress')
-            .select('deck_id, is_starred, flashcard_status, learn_status')
-            .eq('user_id', userId)
-            .in('deck_id', deckIds)
-        : Promise.resolve({ data: [] }),
-    ]);
+    type DeckWithCardCountRow = VocabDeck & {
+      vocab_cards?: Array<{ count?: number | null }> | null;
+    };
 
     const cardCountMap = new Map<string, number>();
-    for (const row of cardRows ?? []) {
-      cardCountMap.set(row.deck_id, (cardCountMap.get(row.deck_id) ?? 0) + 1);
+    const decks: VocabDeck[] = (rawDecks as DeckWithCardCountRow[]).map((row) => {
+      const { vocab_cards: countRel, ...deck } = row;
+      const countVal = Number(countRel?.[0]?.count ?? 0);
+      cardCountMap.set(deck.id, Number.isFinite(countVal) ? countVal : 0);
+      return deck;
+    });
+
+    const deckIds = decks.map((d) => d.id);
+
+    type ProgressSummaryRow = {
+      deck_id: string;
+      is_starred: boolean;
+      flashcard_status: string;
+      learn_status: string;
+    };
+
+    const progressRows: ProgressSummaryRow[] = [];
+    let progressError = false;
+    if (userId && deckIds.length > 0) {
+      const PAGE_SIZE = 1000;
+      for (let page = 0; page < 15; page++) {
+        const from = page * PAGE_SIZE;
+        const to = from + PAGE_SIZE - 1;
+        const { data: batch, error: batchError } = await supabase
+          .from('vocab_card_progress')
+          .select('deck_id, is_starred, flashcard_status, learn_status')
+          .eq('user_id', userId)
+          .in('deck_id', deckIds)
+          .range(from, to);
+
+        if (batchError) {
+          progressError = true;
+          break;
+        }
+        const typedBatch = (batch ?? []) as ProgressSummaryRow[];
+        progressRows.push(...typedBatch);
+        if (typedBatch.length < PAGE_SIZE) {
+          break;
+        }
+      }
     }
+
+    const progressLoaded = !userId || !progressError;
 
     const statsMap = new Map<
       string,
@@ -87,55 +131,88 @@ export async function getVocabDecksForUser(
         learning: number;
       }
     >();
-    for (const row of progressRows ?? []) {
-      const cur = statsMap.get(row.deck_id) ?? {
-        starred: 0,
-        known: 0,
-        mastered: 0,
-        learned: 0,
-        learning: 0,
-      };
-      const isKnown = row.flashcard_status === 'known';
-      const isMastered = row.learn_status === 'mastered';
-      const isLearned = isKnown || isMastered;
-      const isLearning =
-        !isLearned &&
-        (row.flashcard_status === 'learning' || row.learn_status === 'learning');
+    if (progressLoaded) {
+      for (const row of progressRows ?? []) {
+        const cur = statsMap.get(row.deck_id) ?? {
+          starred: 0,
+          known: 0,
+          mastered: 0,
+          learned: 0,
+          learning: 0,
+        };
+        const isKnown = row.flashcard_status === 'known';
+        const isMastered = row.learn_status === 'mastered';
+        const isLearned = isKnown || isMastered;
+        const isLearning =
+          !isLearned &&
+          (row.flashcard_status === 'learning' ||
+            row.learn_status === 'learning');
 
-      if (row.is_starred) cur.starred++;
-      if (isKnown) cur.known++;
-      if (isMastered) cur.mastered++;
-      if (isLearned) cur.learned++;
-      if (isLearning) cur.learning++;
-      statsMap.set(row.deck_id, cur);
+        if (row.is_starred) cur.starred++;
+        if (isKnown) cur.known++;
+        if (isMastered) cur.mastered++;
+        if (isLearned) cur.learned++;
+        if (isLearning) cur.learning++;
+        statsMap.set(row.deck_id, cur);
+      }
     }
 
-    return (decks as VocabDeck[]).map((deck) => {
-      const s = statsMap.get(deck.id) ?? {
-        starred: 0,
-        known: 0,
-        mastered: 0,
-        learned: 0,
-        learning: 0,
-      };
-      return {
-        ...deck,
-        cardCount: cardCountMap.get(deck.id) ?? 0,
-        starredCount: s.starred,
-        knownCount: s.known,
-        masteredCount: s.mastered,
-        learnedCount: s.learned,
-        learningCount: s.learning,
-      };
-    });
+    return {
+      decks: (decks as VocabDeck[]).map((deck) => {
+        const s = statsMap.get(deck.id) ?? {
+          starred: 0,
+          known: 0,
+          mastered: 0,
+          learned: 0,
+          learning: 0,
+        };
+        return {
+          ...deck,
+          cardCount: cardCountMap.get(deck.id) ?? 0,
+          starredCount: s.starred,
+          knownCount: s.known,
+          masteredCount: s.mastered,
+          learnedCount: s.learned,
+          learningCount: s.learning,
+        };
+      }),
+      source: 'db',
+      progressLoaded,
+    };
   } catch {
-    return SAMPLE_VOCAB_BUNDLES.map((b) => ({
-      ...b.deck,
-      cardCount: b.cards.length,
-      starredCount: 0,
-      knownCount: 0,
-      masteredCount: 0,
-    }));
+    return {
+      decks: buildSampleDeckSummaries(),
+      source: 'fallback',
+      progressLoaded: false,
+    };
+  }
+}
+
+export async function getVocabDecksForUser(
+  userId: string | null
+): Promise<VocabDeckSummary[]> {
+  const { decks } = await getVocabDecksForUserWithStatus(userId);
+  return decks;
+}
+
+export async function getVocabFoldersForUser(
+  userId: string | null
+): Promise<VocabFolder[]> {
+  if (!userId) return [];
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return [];
+
+    const { data, error } = await supabase
+      .from('vocab_folders')
+      .select('id, user_id, name, description, created_at, updated_at')
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false });
+
+    if (error || !Array.isArray(data)) return [];
+    return data as VocabFolder[];
+  } catch {
+    return [];
   }
 }
 
@@ -157,27 +234,28 @@ export async function getVocabDeckWithCards(
 
       if (deck) {
         const typedDeck = deck as VocabDeck;
-        const [{ data: cards }, { data: progress }] = await Promise.all([
-          supabase
-            .from('vocab_cards')
-            .select('*')
-            .eq('deck_id', typedDeck.id)
-            .order('order_index', { ascending: true })
-            .order('created_at', { ascending: true }),
-          userId
-            ? supabase
-                .from('vocab_card_progress')
-                .select('*')
-                .eq('user_id', userId)
-                .eq('deck_id', typedDeck.id)
-            : Promise.resolve({ data: [] }),
-        ]);
+        const [{ data: cards }, { data: progress, error: progressError }] =
+          await Promise.all([
+            supabase
+              .from('vocab_cards')
+              .select('*')
+              .eq('deck_id', typedDeck.id)
+              .order('order_index', { ascending: true })
+              .order('created_at', { ascending: true }),
+            userId
+              ? supabase
+                  .from('vocab_card_progress')
+                  .select('*')
+                  .eq('user_id', userId)
+                  .eq('deck_id', typedDeck.id)
+              : Promise.resolve({ data: [], error: null }),
+          ]);
 
         return {
           deck: typedDeck,
           cards: mergeCardsWithProgress(
             (cards as VocabCard[]) ?? [],
-            (progress as VocabCardProgress[]) ?? []
+            progressError ? [] : ((progress as VocabCardProgress[]) ?? [])
           ),
         };
       }

@@ -1,9 +1,19 @@
 export type FlashcardStatus = 'unseen' | 'learning' | 'known';
 export type LearnStatus = 'unseen' | 'learning' | 'mastered';
 
+export interface VocabFolder {
+  id: string;
+  user_id: string;
+  name: string;
+  description: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface VocabDeck {
   id: string;
   user_id: string | null;
+  folder_id?: string | null;
   slug: string;
   title: string;
   description: string;

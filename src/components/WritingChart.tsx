@@ -1,11 +1,33 @@
 import type { WritingChartData } from '@/lib/types';
 
+function buildYAxisTicks(maxValue: number): number[] {
+  if (maxValue <= 0) return [0];
+  const step =
+    maxValue <= 50
+      ? 10
+      : maxValue <= 60
+      ? 15
+      : maxValue <= 100
+      ? 20
+      : Math.ceil(maxValue / 5 / 10) * 10;
+  const ticks: number[] = [];
+  for (let v = 0; v <= maxValue; v += step) {
+    ticks.push(v);
+  }
+  if (ticks[ticks.length - 1] !== maxValue) {
+    ticks.push(maxValue);
+  }
+  return ticks;
+}
+
 export function WritingChart({ data }: { data: WritingChartData }) {
-  const ticks = [0, 20, 40, 60, 80, 90].filter((t) => t <= data.maxValue);
+  const ticks = buildYAxisTicks(data.maxValue);
+  const isLine = data.chartType === 'line';
+  const unitSuffix = data.unit ?? '';
 
   return (
     <div className="min-w-0 max-w-full space-y-5">
-      {/* Accessible Visual Grouped Bar Chart */}
+      {/* Accessible Visual Chart (Grouped Bar or Multi-Series Line) */}
       <figure
         aria-label={data.title}
         className="min-w-0 max-w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4"
@@ -22,7 +44,11 @@ export function WritingChart({ data }: { data: WritingChartData }) {
           {data.series.map((s) => (
             <span key={s.name} className="inline-flex items-center gap-1.5">
               <span
-                className="inline-block h-3 w-3 rounded-xs"
+                className={
+                  isLine
+                    ? 'inline-block h-1.5 w-4 rounded-full'
+                    : 'inline-block h-3 w-3 rounded-xs'
+                }
                 style={{ backgroundColor: s.color }}
                 aria-hidden="true"
               />
@@ -31,7 +57,7 @@ export function WritingChart({ data }: { data: WritingChartData }) {
           ))}
         </div>
 
-        {/* Responsive SVG Bar Chart */}
+        {/* Responsive SVG Chart */}
         <div className="w-full overflow-x-auto">
           <svg
             viewBox="0 0 560 250"
@@ -45,7 +71,7 @@ export function WritingChart({ data }: { data: WritingChartData }) {
               return (
                 <g key={tick}>
                   <line
-                    x1={46}
+                    x1={48}
                     y1={y}
                     x2={540}
                     y2={y}
@@ -54,7 +80,7 @@ export function WritingChart({ data }: { data: WritingChartData }) {
                     strokeWidth={tick === 0 ? 1.5 : 1}
                   />
                   <text
-                    x={38}
+                    x={40}
                     y={y + 4}
                     textAnchor="end"
                     fontSize="11"
@@ -62,71 +88,169 @@ export function WritingChart({ data }: { data: WritingChartData }) {
                     fontWeight="600"
                   >
                     {tick}
-                    {data.unit}
+                    {unitSuffix}
                   </text>
                 </g>
               );
             })}
 
-            {/* Category Bar Groups */}
-            {data.categories.map((cat, catIdx) => {
-              const groupWidth = 490 / data.categories.length;
-              const groupCenter = 50 + catIdx * groupWidth + groupWidth / 2;
-              const barWidth = 30;
-              const gap = 8;
-              const totalBarsWidth =
-                data.series.length * barWidth + (data.series.length - 1) * gap;
-              const startX = groupCenter - totalBarsWidth / 2;
+            {isLine ? (
+              <>
+                {/* X-axis category labels for line chart */}
+                {data.categories.map((cat, catIdx) => {
+                  const xStep =
+                    data.categories.length > 1
+                      ? 450 / (data.categories.length - 1)
+                      : 0;
+                  const x = 68 + catIdx * xStep;
+                  return (
+                    <g key={cat}>
+                      <line
+                        x1={x}
+                        y1={205}
+                        x2={x}
+                        y2={211}
+                        stroke="#94a3b8"
+                        strokeWidth={1.2}
+                      />
+                      <text
+                        x={x}
+                        y={228}
+                        textAnchor="middle"
+                        fontSize="12"
+                        fontWeight="700"
+                        fill="#1e293b"
+                      >
+                        {cat}
+                      </text>
+                    </g>
+                  );
+                })}
 
-              return (
-                <g key={cat}>
-                  {data.series.map((serie, sIdx) => {
+                {/* Series polylines and point markers */}
+                {data.series.map((serie, sIdx) => {
+                  const xStep =
+                    data.categories.length > 1
+                      ? 450 / (data.categories.length - 1)
+                      : 0;
+                  const points = data.categories.map((_, catIdx) => {
                     const val = serie.values[catIdx] ?? 0;
-                    const barHeight = Math.max(
-                      2,
-                      (val / data.maxValue) * 170
-                    );
-                    const x = startX + sIdx * (barWidth + gap);
-                    const y = 205 - barHeight;
+                    const x = 68 + catIdx * xStep;
+                    const y = 205 - (val / data.maxValue) * 170;
+                    return { x, y, val };
+                  });
+                  const polylineStr = points
+                    .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+                    .join(' ');
 
-                    return (
-                      <g key={serie.name}>
-                        <rect
-                          x={x}
-                          y={y}
-                          width={barWidth}
-                          height={barHeight}
-                          rx={4}
-                          fill={serie.color}
-                        />
-                        <text
-                          x={x + barWidth / 2}
-                          y={y - 6}
-                          textAnchor="middle"
-                          fontSize="11"
-                          fontWeight="700"
-                          fill="#0f172a"
-                        >
-                          {val}
-                          {data.unit}
-                        </text>
-                      </g>
-                    );
-                  })}
+                  return (
+                    <g key={serie.name}>
+                      <polyline
+                        fill="none"
+                        stroke={serie.color}
+                        strokeWidth={2.8}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={polylineStr}
+                      />
+                      {points.map((pt, ptIdx) => (
+                        <g key={`${serie.name}-${ptIdx}`}>
+                          <circle
+                            cx={pt.x}
+                            cy={pt.y}
+                            r={4.2}
+                            fill="#ffffff"
+                            stroke={serie.color}
+                            strokeWidth={2.5}
+                          />
+                          <text
+                            x={pt.x}
+                            y={pt.y - (sIdx % 2 === 0 ? 9 : 10)}
+                            textAnchor="middle"
+                            fontSize="10"
+                            fontWeight="700"
+                            fill={serie.color}
+                          >
+                            {pt.val}
+                            {unitSuffix}
+                          </text>
+                        </g>
+                      ))}
+                    </g>
+                  );
+                })}
+              </>
+            ) : (
+              /* Category Bar Groups */
+              data.categories.map((cat, catIdx) => {
+                const groupWidth = 486 / Math.max(1, data.categories.length);
+                const groupCenter = 52 + catIdx * groupWidth + groupWidth / 2;
+                const gap = data.series.length >= 4 ? 4 : 7;
+                const barWidth = Math.max(
+                  14,
+                  Math.min(
+                    30,
+                    Math.floor(
+                      (groupWidth - 18 - (data.series.length - 1) * gap) /
+                        Math.max(1, data.series.length)
+                    )
+                  )
+                );
+                const totalBarsWidth =
+                  data.series.length * barWidth +
+                  (data.series.length - 1) * gap;
+                const startX = groupCenter - totalBarsWidth / 2;
 
-                  <text
-                    x={groupCenter}
-                    y={228}
-                    textAnchor="middle"
-                    fontSize="12"
-                    fontWeight="700"
-                    fill="#1e293b"
-                  >
-                    {cat}
-                  </text>
-                </g>
-              );
-            })}
+                return (
+                  <g key={cat}>
+                    {data.series.map((serie, sIdx) => {
+                      const val = serie.values[catIdx] ?? 0;
+                      const barHeight = Math.max(
+                        2,
+                        (val / data.maxValue) * 170
+                      );
+                      const x = startX + sIdx * (barWidth + gap);
+                      const y = 205 - barHeight;
+
+                      return (
+                        <g key={serie.name}>
+                          <rect
+                            x={x}
+                            y={y}
+                            width={barWidth}
+                            height={barHeight}
+                            rx={3}
+                            fill={serie.color}
+                          />
+                          <text
+                            x={x + barWidth / 2}
+                            y={y - 5}
+                            textAnchor="middle"
+                            fontSize={data.series.length >= 4 ? '9.5' : '11'}
+                            fontWeight="700"
+                            fill="#0f172a"
+                          >
+                            {val}
+                            {unitSuffix}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    <text
+                      x={groupCenter}
+                      y={228}
+                      textAnchor="middle"
+                      fontSize="12"
+                      fontWeight="700"
+                      fill="#1e293b"
+                    >
+                      {cat}
+                    </text>
+                  </g>
+                );
+              })
+            )}
           </svg>
         </div>
       </figure>
@@ -135,7 +259,7 @@ export function WritingChart({ data }: { data: WritingChartData }) {
       <div className="w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="min-w-full divide-y divide-slate-200 text-left text-xs sm:text-sm">
           <caption className="bg-slate-50 px-4 py-2.5 text-left text-xs font-bold text-slate-800">
-            Bảng phân rã chi tiết theo nguồn năng lượng (%)
+            {data.tableTitle ?? `Bảng số liệu chi tiết — ${data.title}`}
           </caption>
           <thead className="bg-slate-100 text-slate-700">
             <tr>
@@ -166,7 +290,7 @@ export function WritingChart({ data }: { data: WritingChartData }) {
                     }`}
                   >
                     {cell}
-                    {typeof cell === 'number' ? '%' : ''}
+                    {typeof cell === 'number' ? unitSuffix : ''}
                   </td>
                 ))}
               </tr>

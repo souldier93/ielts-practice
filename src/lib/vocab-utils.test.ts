@@ -6,6 +6,7 @@ import {
   isWrittenVocabAnswerCorrect,
   parseVocabImportText,
   selectNextLearnRound,
+  splitPartOfSpeechAndPhonetic,
 } from './vocab-utils';
 import type { VocabCardWithProgress } from './vocab-types';
 
@@ -150,5 +151,24 @@ describe('selectNextLearnRound & buildMultipleChoiceOptions', () => {
 
   it('builds masked hint cleanly', () => {
     expect(buildCardHint('imperative')).toBe('im••••••••');
+  });
+
+  it('splits part of speech prefix and IPA transcription cleanly', () => {
+    expect(splitPartOfSpeechAndPhonetic('(adj) /spɒnˈteɪ.ni.əs/')).toEqual({
+      partOfSpeech: '(adj)',
+      ipa: '/spɒnˈteɪ.ni.əs/',
+    });
+    expect(splitPartOfSpeechAndPhonetic('(phr v) /waɪnd daʊn/')).toEqual({
+      partOfSpeech: '(phr v)',
+      ipa: '/waɪnd daʊn/',
+    });
+    expect(splitPartOfSpeechAndPhonetic('/siːs/')).toEqual({
+      partOfSpeech: '',
+      ipa: '/siːs/',
+    });
+    expect(splitPartOfSpeechAndPhonetic('')).toEqual({
+      partOfSpeech: '',
+      ipa: '',
+    });
   });
 });

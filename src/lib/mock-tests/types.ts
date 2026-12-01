@@ -101,12 +101,21 @@ export interface MockWritingTask {
   phrases: Array<{ phrase: string; meaning: string }>;
 }
 
+export interface MockTestSource {
+  name: string;
+  license: string;
+  url: string;
+}
+
 export interface MockTest {
   id: string;
   slug: string;
   title: string;
   shortTitle: string;
   description: string;
+  level?: string;
+  topics?: string[];
+  source?: MockTestSource;
   listening: { minutes: number; parts: MockListeningPart[] };
   reading: { minutes: number; passages: MockReadingPassage[] };
   writing: { minutes: number; tasks: MockWritingTask[] };

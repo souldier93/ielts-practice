@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MOCK_TEST_1 } from './index';
+import { MOCK_TEST_1, MOCK_TESTS } from './index';
 import {
   computeOverallBand,
   computeWritingBand,
@@ -80,79 +82,135 @@ describe('isMockQuestionCorrect', () => {
   });
 });
 
-describe('MOCK_TEST_1 Content Integrity & Public Stripping', () => {
-  it('contains 40 Listening Qs (1..40), 40 Reading Qs (1..40), and 2 Writing tasks with valid evidence quotes', () => {
-    const lQs = getAllListeningQuestions(MOCK_TEST_1);
-    const rQs = getAllReadingQuestions(MOCK_TEST_1);
+describe('All MOCK_TESTS Content Integrity, Audio Assets & Public Stripping', () => {
+  it('has unique IDs and slugs across all registered full mock tests', () => {
+    expect(MOCK_TESTS.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(MOCK_TESTS.map((t) => t.id)).size).toBe(MOCK_TESTS.length);
+    expect(new Set(MOCK_TESTS.map((t) => t.slug)).size).toBe(MOCK_TESTS.length);
+  });
 
-    expect(lQs).toHaveLength(40);
-    expect(lQs.map((q) => q.number)).toEqual(
-      Array.from({ length: 40 }, (_, i) => i + 1)
-    );
-    expect(rQs).toHaveLength(40);
-    expect(rQs.map((q) => q.number)).toEqual(
-      Array.from({ length: 40 }, (_, i) => i + 1)
-    );
-    expect(MOCK_TEST_1.writing.tasks).toHaveLength(2);
+  for (const test of MOCK_TESTS) {
+    it(`${test.shortTitle} contains 40 Listening Qs (1..40), 40 Reading Qs (1..40), 2 Writing tasks, real audio files, and valid evidence quotes`, () => {
+      const lQs = getAllListeningQuestions(test);
+      const rQs = getAllReadingQuestions(test);
 
-    // Every Listening evidence quote must exist in its referenced transcript turn
-    for (const part of MOCK_TEST_1.listening.parts) {
-      for (const group of part.groups) {
-        for (const q of group.questions) {
-          const turn = part.transcript[Number(q.evidence.ref)];
-          expect(turn, `Missing transcript turn for ${q.id}`).toBeDefined();
-          expect(
-            turn.text,
-            `Quote mismatch on ${q.id} turn ${q.evidence.ref}`
-          ).toContain(q.evidence.quote);
-        }
-      }
-    }
+      expect(lQs).toHaveLength(40);
+      expect(lQs.map((q) => q.number)).toEqual(
+        Array.from({ length: 40 }, (_, i) => i + 1)
+      );
+      expect(new Set(lQs.map((q) => q.id)).size).toBe(40);
 
-    // Every Reading evidence quote must reference a valid paragraph ID
-    for (const passage of MOCK_TEST_1.reading.passages) {
-      const paraMap = new Map(passage.paragraphs.map((p) => [p.id, p.text]));
-      for (const group of passage.groups) {
-        for (const q of group.questions) {
-          const paraText = paraMap.get(q.evidence.ref);
-          expect(paraText, `Missing paragraph ${q.evidence.ref} for ${q.id}`).toBeDefined();
-          // Support "..." ellipsis segments inside long quotes
-          const segments = q.evidence.quote.split('...').map((s) => s.trim()).filter(Boolean);
-          for (const seg of segments) {
-            expect(paraText, `Quote segment missing for ${q.id}`).toContain(seg);
+      expect(rQs).toHaveLength(40);
+      expect(rQs.map((q) => q.number)).toEqual(
+        Array.from({ length: 40 }, (_, i) => i + 1)
+      );
+      expect(new Set(rQs.map((q) => q.id)).size).toBe(40);
+
+      expect(test.writing.tasks).toHaveLength(2);
+
+      // Every Listening part must have an existing WAV/MP3 asset and valid evidence quotes
+      for (const part of test.listening.parts) {
+        const audioDiskPath = path.join(
+          process.cwd(),
+          'public',
+          part.audioUrl.replace(/^\//, '')
+        );
+        expect(
+          fs.existsSync(audioDiskPath),
+          `Missing audio file on disk: ${audioDiskPath}`
+        ).toBe(true);
+
+        for (const group of part.groups) {
+          for (const q of group.questions) {
+            const turn = part.transcript[Number(q.evidence.ref)];
+            expect(turn, `Missing transcript turn for ${test.slug} ${q.id}`).toBeDefined();
+            expect(
+              turn.text,
+              `Quote mismatch on ${test.slug} ${q.id} turn ${q.evidence.ref}`
+            ).toContain(q.evidence.quote);
+
+            if (group.type === 'select' && group.options) {
+              expect(
+                group.options.some((o) => o.value === q.answer),
+                `Select answer "${q.answer}" missing in options for ${test.slug} ${q.id}`
+              ).toBe(true);
+            }
+            if (group.type === 'radio' && q.options) {
+              expect(
+                q.options.some((o) => o.value === q.answer),
+                `Radio answer "${q.answer}" missing in options for ${test.slug} ${q.id}`
+              ).toBe(true);
+            }
           }
         }
       }
-    }
-  });
 
-  it('grades a perfect mock attempt as Band 9.0 and strips answers in toPublicMockTest', () => {
-    const draft = createInitialMockDraft(MOCK_TEST_1);
-    for (const q of [
-      ...getAllListeningQuestions(MOCK_TEST_1),
-      ...getAllReadingQuestions(MOCK_TEST_1),
-    ]) {
-      draft.answers[q.id] = q.answer;
-    }
-    draft.essays.task1 = 'The chart shows transport trends across four cities.';
-    draft.essays.task2 = 'Smaller households have become increasingly common worldwide.';
+      // Every Reading evidence quote must reference a valid paragraph ID and valid options
+      for (const passage of test.reading.passages) {
+        const paraMap = new Map(passage.paragraphs.map((p) => [p.id, p.text]));
+        for (const group of passage.groups) {
+          for (const q of group.questions) {
+            const paraText = paraMap.get(q.evidence.ref);
+            expect(
+              paraText,
+              `Missing paragraph ${q.evidence.ref} for ${test.slug} ${q.id}`
+            ).toBeDefined();
+            const segments = q.evidence.quote
+              .split('...')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            for (const seg of segments) {
+              expect(
+                paraText,
+                `Quote segment missing for ${test.slug} ${q.id}`
+              ).toContain(seg);
+            }
 
-    const result = gradeMockTest(MOCK_TEST_1, draft, {
-      selfTask1: 7.5,
-      selfTask2: 8.0,
+            if (group.type === 'select' && group.options) {
+              expect(
+                group.options.some((o) => o.value === q.answer),
+                `Select answer "${q.answer}" missing in options for ${test.slug} ${q.id}`
+              ).toBe(true);
+            }
+            if (group.type === 'radio' && q.options) {
+              expect(
+                q.options.some((o) => o.value === q.answer),
+                `Radio answer "${q.answer}" missing in options for ${test.slug} ${q.id}`
+              ).toBe(true);
+            }
+          }
+        }
+      }
+
+      // Perfect score grades to 9.0 / 9.0 and toPublicMockTest strips solutions
+      const draft = createInitialMockDraft(test);
+      for (const q of [...lQs, ...rQs]) {
+        draft.answers[q.id] = q.answer;
+      }
+      draft.essays.task1 = 'The chart illustrates clear comparative trends across the given period.';
+      draft.essays.task2 = 'Both perspectives carry valid arguments regarding long-term policy impact.';
+
+      const result = gradeMockTest(test, draft, {
+        selfTask1: 7.5,
+        selfTask2: 8.0,
+      });
+      expect(result.listening.raw).toBe(40);
+      expect(result.listening.band).toBe(9.0);
+      expect(result.reading.raw).toBe(40);
+      expect(result.reading.band).toBe(9.0);
+      expect(result.writing.band).toBe(8.0);
+      expect(result.overall).toBe(8.5);
+
+      const pub = toPublicMockTest(test);
+      const serialized = JSON.stringify(pub);
+      expect(serialized).not.toContain('Sample Report');
+      expect(serialized).not.toContain('"explanation":');
+      expect(serialized).not.toContain('"answer":');
     });
-    expect(result.listening.raw).toBe(40);
-    expect(result.listening.band).toBe(9.0);
-    expect(result.reading.raw).toBe(40);
-    expect(result.reading.band).toBe(9.0);
-    expect(result.writing.band).toBe(8.0);
-    expect(result.overall).toBe(8.5);
+  }
 
+  it('strips MOCK_TEST_1 specific answer string from public test payload', () => {
     const pub = toPublicMockTest(MOCK_TEST_1);
-    const serialized = JSON.stringify(pub);
-    expect(serialized).not.toContain('Whitmore');
-    expect(serialized).not.toContain('Sample Report');
-    expect(serialized).not.toContain('"explanation":');
-    expect(serialized).not.toContain('"answer":');
+    expect(JSON.stringify(pub)).not.toContain('Whitmore');
   });
 });

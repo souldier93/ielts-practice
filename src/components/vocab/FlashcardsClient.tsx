@@ -17,6 +17,7 @@ import {
   Shuffle,
   Star,
   Sun,
+  Trash2,
   Undo2,
   Volume2,
   X,
@@ -24,16 +25,23 @@ import {
 import {
   clearFlashcardSession,
   clearLocalDeckModeProgress,
+  combineUserAndGuestLocalStores,
   computeFlashcardResumeState,
   getVocabStorageUserKey,
+  markLocalDeckResetSynced,
   mergeRemoteAndLocalCardProgress,
+  persistVocabCardProgress,
   readFlashcardSession,
   readLocalDeckProgress,
+  syncLocalVocabProgressToServer,
   writeFlashcardSession,
-  writeLocalCardProgressPatch,
 } from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
-import { buildCardHint, shuffleArray } from '@/lib/vocab-utils';
+import {
+  buildCardHint,
+  shuffleArray,
+  splitPartOfSpeechAndPhonetic,
+} from '@/lib/vocab-utils';
 import type {
   FlashcardStatus,
   VocabCardProgress,
@@ -63,7 +71,19 @@ export function FlashcardsClient({
   isLoggedIn,
   userId = null,
 }: FlashcardsClientProps) {
-  const userKey = getVocabStorageUserKey(userId);
+  const [liveAuth, setLiveAuth] = useState<{
+    isLoggedIn: boolean;
+    userId: string | null;
+  }>({ isLoggedIn, userId });
+  const effectiveLoggedIn = isLoggedIn || liveAuth.isLoggedIn;
+  const effectiveUserId = userId ?? liveAuth.userId;
+  const effectiveCanEdit = Boolean(
+    !deck.is_system &&
+      effectiveLoggedIn &&
+      effectiveUserId &&
+      deck.user_id === effectiveUserId
+  );
+  const userKey = getVocabStorageUserKey(effectiveUserId);
   const initialStarredFlag =
     initialStarredOnly && initialCards.some((c) => c.is_starred);
   const initialResume = useMemo(
@@ -95,8 +115,11 @@ export function FlashcardsClient({
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [showOptionsModal, setShowOptionsModal] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
 
   const hasUserActedRef = useRef(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
 
   const saveSessionSnapshot = useCallback(
     (next: {
@@ -124,13 +147,23 @@ export function FlashcardsClient({
     [deck.id, userKey]
   );
 
-  // Reconcile on mount with localStorage snapshot + fresh DB progress (defeats Next.js Router Cache & supports guest mode)
+  // Reconcile on mount with localStorage snapshot (including guest migration & pending retries) + fresh DB progress
   useEffect(() => {
     let cancelled = false;
 
-    const applyMergedState = (remoteRows: VocabCardProgress[] | null) => {
+    const applyMergedState = (
+      remoteRows: VocabCardProgress[] | null,
+      targetUserKey: string
+    ) => {
       if (cancelled || hasUserActedRef.current) return;
-      const localStore = readLocalDeckProgress(userKey, deck.id);
+      const primaryStore = readLocalDeckProgress(targetUserKey, deck.id);
+      const localStore =
+        targetUserKey !== 'guest'
+          ? combineUserAndGuestLocalStores(
+              primaryStore,
+              readLocalDeckProgress('guest', deck.id)
+            )
+          : primaryStore;
       const mergedCards = mergeRemoteAndLocalCardProgress(
         initialCards,
         remoteRows,
@@ -138,7 +171,11 @@ export function FlashcardsClient({
       );
       const useStarred =
         initialStarredOnly && mergedCards.some((c) => c.is_starred);
-      const snapshot = readFlashcardSession(userKey, deck.id, useStarred);
+      const snapshot =
+        readFlashcardSession(targetUserKey, deck.id, useStarred) ??
+        (targetUserKey !== 'guest'
+          ? readFlashcardSession('guest', deck.id, useStarred)
+          : null);
       const resumed = computeFlashcardResumeState(mergedCards, {
         starredOnly: useStarred,
         snapshot,
@@ -156,27 +193,87 @@ export function FlashcardsClient({
     };
 
     const frame = window.requestAnimationFrame(() => {
-      applyMergedState(null);
+      applyMergedState(null, userKey);
     });
 
-    if (isLoggedIn) {
-      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
-        cache: 'no-store',
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && Array.isArray(data.progress)) {
-            applyMergedState(data.progress as VocabCardProgress[]);
+    const fetchAndSync = async () => {
+      try {
+        const res = await fetch(
+          `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data || !Array.isArray(data.progress)) return;
+
+        const remoteRows = data.progress as VocabCardProgress[];
+        if (data.authenticated && data.userId) {
+          const resolvedUid = String(data.userId);
+          setLiveAuth((prev) =>
+            prev.isLoggedIn && prev.userId === resolvedUid
+              ? prev
+              : { isLoggedIn: true, userId: resolvedUid }
+          );
+
+          const syncRes = await syncLocalVocabProgressToServer(resolvedUid, {
+            deckId: deck.id,
+            remoteRows,
+          });
+          if (cancelled) return;
+          setSyncWarning(
+            syncRes.failed
+              ? 'Đã lưu tạm tiến độ trên máy — sẽ tự đồng bộ lại khi kết nối ổn định.'
+              : null
+          );
+
+          if (syncRes.syncedCount > 0) {
+            const freshRes = await fetch(
+              `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+              { cache: 'no-store' }
+            );
+            const freshData = freshRes.ok
+              ? await freshRes.json().catch(() => null)
+              : null;
+            if (!cancelled && Array.isArray(freshData?.progress)) {
+              applyMergedState(
+                freshData.progress as VocabCardProgress[],
+                resolvedUid
+              );
+              return;
+            }
           }
-        })
-        .catch(() => {});
-    }
+
+          applyMergedState(remoteRows, resolvedUid);
+        } else {
+          applyMergedState(null, 'guest');
+        }
+      } catch {
+        // Keep localStorage state intact when offline/restarting
+      }
+    };
+
+    void fetchAndSync();
+
+    const handleRetryPending = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (effectiveUserId) {
+        void syncLocalVocabProgressToServer(effectiveUserId, {
+          deckId: deck.id,
+        }).then((r) => {
+          if (!cancelled && !r.failed) setSyncWarning(null);
+        });
+      }
+    };
+    window.addEventListener('online', handleRetryPending);
+    document.addEventListener('visibilitychange', handleRetryPending);
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
+      window.removeEventListener('online', handleRetryPending);
+      document.removeEventListener('visibilitychange', handleRetryPending);
     };
-  }, [deck.id, initialCards, initialStarredOnly, isLoggedIn, userKey]);
+  }, [deck.id, effectiveUserId, initialCards, initialStarredOnly, userKey]);
 
   const cardMap = useMemo(
     () => new Map(cards.map((c) => [c.id, c])),
@@ -308,20 +405,22 @@ export function FlashcardsClient({
       cardId: string,
       patch: { is_starred?: boolean; flashcard_status?: FlashcardStatus }
     ) => {
-      writeLocalCardProgressPatch(userKey, deck.id, cardId, patch);
-      if (!isLoggedIn) return;
-      void fetch('/api/vocab/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        keepalive: true,
-        body: JSON.stringify({
-          cardId,
-          deckId: deck.id,
-          ...patch,
-        }),
-      }).catch(() => {});
+      void persistVocabCardProgress({
+        userKey,
+        isLoggedIn: effectiveLoggedIn,
+        deckId: deck.id,
+        cardId,
+        patch,
+      }).then(({ ok }) => {
+        if (!effectiveLoggedIn) return;
+        setSyncWarning(
+          ok
+            ? null
+            : 'Đã lưu tạm tiến độ trên máy — sẽ tự đồng bộ lại khi kết nối ổn định.'
+        );
+      });
     },
-    [deck.id, isLoggedIn, userKey]
+    [deck.id, effectiveLoggedIn, userKey]
   );
 
   const toggleStar = useCallback(
@@ -335,6 +434,76 @@ export function FlashcardsClient({
     },
     [persistProgress]
   );
+
+  const handleDeleteActiveCard = useCallback(async () => {
+    if (!effectiveCanEdit || !activeCard || deletingCardId) return;
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn thẻ "${activeCard.term}" khỏi học phần này?`
+      )
+    ) {
+      return;
+    }
+
+    const targetId = activeCard.id;
+    hasUserActedRef.current = true;
+    setDeletingCardId(targetId);
+    setSyncWarning(null);
+
+    try {
+      const res = await fetch(
+        `/api/vocab/decks/${deck.id}/cards?cardId=${encodeURIComponent(targetId)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        setSyncWarning(payload?.error || 'Không thể xóa thẻ từ này.');
+        return;
+      }
+
+      const nextQueueIds = queueIds.filter((id) => id !== targetId);
+      const nextResults = { ...sessionResults };
+      delete nextResults[targetId];
+      const nextIndex = Math.min(currentIndex, nextQueueIds.length);
+
+      setCards((prev) => prev.filter((c) => c.id !== targetId));
+      setQueueIds(nextQueueIds);
+      setSessionResults(nextResults);
+      setHistory((prev) => prev.filter((h) => h.cardId !== targetId));
+      setCurrentIndex(nextIndex);
+      setIsFlipped(false);
+      setShowHint(false);
+
+      saveSessionSnapshot({
+        queueIds: nextQueueIds,
+        currentIndex: nextIndex,
+        shuffled,
+        frontLang,
+        trackProgress,
+        reviewOnlyLearning,
+        starredOnly,
+        sessionResults: nextResults,
+      });
+    } catch {
+      setSyncWarning('Lỗi kết nối khi xóa thẻ từ.');
+    } finally {
+      setDeletingCardId(null);
+    }
+  }, [
+    activeCard,
+    currentIndex,
+    deck.id,
+    deletingCardId,
+    effectiveCanEdit,
+    frontLang,
+    queueIds,
+    reviewOnlyLearning,
+    saveSessionSnapshot,
+    sessionResults,
+    shuffled,
+    starredOnly,
+    trackProgress,
+  ]);
 
   const handleMarkCard = useCallback(
     (status: 'learning' | 'known') => {
@@ -489,13 +658,25 @@ export function FlashcardsClient({
 
   const handleResetAll = useCallback(async () => {
     hasUserActedRef.current = true;
-    clearLocalDeckModeProgress(userKey, deck.id, 'flashcards');
+    const resetAt = clearLocalDeckModeProgress(userKey, deck.id, 'flashcards', {
+      pendingSync: effectiveLoggedIn,
+    });
     clearFlashcardSession(userKey, deck.id);
-    if (isLoggedIn) {
-      await fetch(
-        `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=flashcards`,
-        { method: 'DELETE', keepalive: true }
-      ).catch(() => {});
+    if (effectiveLoggedIn) {
+      try {
+        const res = await fetch(
+          `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}&mode=flashcards`,
+          { method: 'DELETE', keepalive: true }
+        );
+        if (res.ok) {
+          markLocalDeckResetSynced(userKey, deck.id, 'flashcards', resetAt);
+          setSyncWarning(null);
+        }
+      } catch {
+        setSyncWarning(
+          'Đã đặt lại cục bộ — sẽ tự đồng bộ lại khi kết nối ổn định.'
+        );
+      }
     }
     const resetCards = cards.map((c) => ({
       ...c,
@@ -504,11 +685,33 @@ export function FlashcardsClient({
     setCards(resetCards);
     rebuildQueue({ sourceCards: resetCards, resetResults: true });
     setShowOptionsModal(false);
-  }, [cards, deck.id, isLoggedIn, rebuildQueue, userKey]);
+  }, [cards, deck.id, effectiveLoggedIn, rebuildQueue, userKey]);
+
+  // Close mode switcher dropdown when clicking outside
+  useEffect(() => {
+    if (!showModeMenu) return;
+    function onMouseDown(e: MouseEvent) {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setShowModeMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [showModeMenu]);
 
   // Keyboard shortcuts (Space to flip, ArrowLeft/1 for Đang học, ArrowRight/2 for Đã biết)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (showOptionsModal) {
+          setShowOptionsModal(false);
+          return;
+        }
+        if (showModeMenu) {
+          setShowModeMenu(false);
+          return;
+        }
+      }
       if (showOptionsModal) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -543,6 +746,7 @@ export function FlashcardsClient({
     handleMarkCard,
     handlePrevNext,
     handleUndo,
+    showModeMenu,
     showOptionsModal,
     trackProgress,
   ]);
@@ -583,7 +787,7 @@ export function FlashcardsClient({
           {/* Left Home Button + Mode Switcher Dropdown */}
           <div className="flex items-center gap-1.5 justify-self-start sm:gap-2">
             <Link
-              href={isLoggedIn ? '/dashboard' : '/'}
+              href={effectiveLoggedIn ? '/dashboard' : '/'}
               aria-label="Trở về trang chủ"
               title="Trở về trang chủ"
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition sm:px-3 sm:text-sm ${controlBtn}`}
@@ -592,7 +796,7 @@ export function FlashcardsClient({
               <span className="hidden sm:inline">Trang chủ</span>
             </Link>
 
-            <div className="relative">
+            <div ref={modeMenuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowModeMenu((o) => !o)}
@@ -644,7 +848,7 @@ export function FlashcardsClient({
                     Kho từ vựng
                   </Link>
                   <Link
-                    href={isLoggedIn ? '/dashboard' : '/'}
+                    href={effectiveLoggedIn ? '/dashboard' : '/'}
                     className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold ${
                       darkStudyTheme ? 'hover:bg-white/10' : 'hover:bg-slate-100'
                     }`}
@@ -720,6 +924,14 @@ export function FlashcardsClient({
 
       {/* Main Flashcard Stage */}
       <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-6 sm:px-6">
+        {syncWarning && (
+          <div
+            role="status"
+            className="mb-3 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-center text-xs font-semibold text-amber-300"
+          >
+            {syncWarning}
+          </div>
+        )}
         {/* Mobile Title & Progress */}
         <div className="mb-3 text-center sm:hidden">
           <p className="text-xs font-bold opacity-80">
@@ -729,7 +941,38 @@ export function FlashcardsClient({
           <p className="truncate text-sm font-bold">{deck.title}</p>
         </div>
 
-        {!isCompleted && activeCard ? (
+        {queueCards.length === 0 ? (
+          <section
+            className={`rounded-2xl border p-6 text-center shadow-lg sm:p-8 ${cardSurface}`}
+          >
+            <h1 className="text-xl font-extrabold sm:text-2xl">
+              {starredOnly
+                ? 'Không còn thẻ gắn sao nào để ôn.'
+                : 'Bộ từ vựng này hiện chưa còn thẻ nào.'}
+            </h1>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              {starredOnly && cards.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStarredOnly(false);
+                    rebuildQueue({ nextStarredOnly: false, resetResults: false });
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+                >
+                  Học toàn bộ bộ từ ({cards.length})
+                </button>
+              )}
+              <Link
+                href={`/vocab/${deck.slug}`}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-bold transition ${controlBtn}`}
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                Quay về bộ từ
+              </Link>
+            </div>
+          </section>
+        ) : !isCompleted && activeCard ? (
           <>
             {/* Đang học / Đã biết Counters + Live % Progress Bar above card */}
             {trackProgress && (
@@ -868,6 +1111,26 @@ export function FlashcardsClient({
                       >
                         <Volume2 className="h-5 w-5" aria-hidden="true" />
                       </button>
+
+                      {effectiveCanEdit && (
+                        <button
+                          type="button"
+                          disabled={deletingCardId === activeCard.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteActiveCard();
+                          }}
+                          title="Xóa thẻ từ này"
+                          aria-label={`Xóa thẻ ${activeCard.term}`}
+                          className={`rounded-lg p-2 transition disabled:opacity-50 ${
+                            darkStudyTheme
+                              ? 'text-slate-300 hover:bg-rose-500/20 hover:text-rose-300'
+                              : 'text-slate-400 hover:bg-rose-50 hover:text-rose-700'
+                          }`}
+                        >
+                          <Trash2 className="h-5 w-5" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -880,11 +1143,31 @@ export function FlashcardsClient({
                     <span className="text-3xl font-bold tracking-tight sm:text-4xl">
                       {frontText}
                     </span>
-                    {frontLang === 'en' && activeCard.phonetic && (
-                      <span className="mt-2 font-mono text-sm opacity-75">
-                        {activeCard.phonetic}
-                      </span>
-                    )}
+                    {frontLang === 'en' && activeCard.phonetic && (() => {
+                      const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                        activeCard.phonetic
+                      );
+                      return (
+                        <span className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                          {partOfSpeech && (
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                                darkStudyTheme
+                                  ? 'bg-indigo-400/20 text-indigo-200 ring-1 ring-indigo-300/30'
+                                  : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                              }`}
+                            >
+                              {partOfSpeech}
+                            </span>
+                          )}
+                          {ipa && (
+                            <span className="font-mono text-sm opacity-80">
+                              {ipa}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
                   </button>
 
                   <div
@@ -965,6 +1248,27 @@ export function FlashcardsClient({
                       >
                         <Volume2 className="h-5 w-5" aria-hidden="true" />
                       </button>
+
+                      {effectiveCanEdit && (
+                        <button
+                          type="button"
+                          tabIndex={isFlipped ? 0 : -1}
+                          disabled={deletingCardId === activeCard.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteActiveCard();
+                          }}
+                          title="Xóa thẻ từ này"
+                          aria-label={`Xóa thẻ ${activeCard.term}`}
+                          className={`rounded-lg p-2 transition disabled:opacity-50 ${
+                            darkStudyTheme
+                              ? 'text-slate-300 hover:bg-rose-500/20 hover:text-rose-300'
+                              : 'text-slate-400 hover:bg-rose-50 hover:text-rose-700'
+                          }`}
+                        >
+                          <Trash2 className="h-5 w-5" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -978,6 +1282,31 @@ export function FlashcardsClient({
                     <span className="text-2xl font-bold leading-snug sm:text-3xl">
                       {backText}
                     </span>
+                    {frontLang === 'vi' && activeCard.phonetic && (() => {
+                      const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                        activeCard.phonetic
+                      );
+                      return (
+                        <span className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                          {partOfSpeech && (
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                                darkStudyTheme
+                                  ? 'bg-indigo-400/20 text-indigo-200 ring-1 ring-indigo-300/30'
+                                  : 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                              }`}
+                            >
+                              {partOfSpeech}
+                            </span>
+                          )}
+                          {ipa && (
+                            <span className="font-mono text-sm opacity-80">
+                              {ipa}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
                     {activeCard.example && (
                       <p className="mt-4 max-w-xl text-sm italic leading-relaxed opacity-85">
                         “{activeCard.example}”
@@ -1194,6 +1523,11 @@ export function FlashcardsClient({
           role="dialog"
           aria-modal="true"
           aria-labelledby="flashcard-opt-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowOptionsModal(false);
+            }
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
         >
           <div

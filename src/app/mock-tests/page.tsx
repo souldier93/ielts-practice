@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileCheck2,
   Headphones,
   Loader2,
@@ -80,6 +81,11 @@ async function MockTestsHubContent() {
                         <span className="rounded-full bg-slate-900 px-3 py-0.5 text-xs font-bold text-white">
                           Full Academic Test
                         </span>
+                        {test.level && (
+                          <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-bold text-teal-800 ring-1 ring-teal-200">
+                            {test.level}
+                          </span>
+                        )}
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
                           <Clock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
                           {test.listening.minutes +
@@ -109,6 +115,32 @@ async function MockTestsHubContent() {
                       <p className="max-w-3xl text-sm leading-relaxed text-slate-600">
                         {test.description}
                       </p>
+
+                      {(test.topics?.length || test.source) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {test.topics?.map((topic) => (
+                            <span
+                              key={topic}
+                              className="rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                            >
+                              {topic}
+                            </span>
+                          ))}
+                          {test.source && (
+                            <a
+                              href={test.source.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-semibold text-slate-600 transition hover:border-teal-300 hover:text-teal-800"
+                            >
+                              <span>
+                                Nguồn: {test.source.name} ({test.source.license})
+                              </span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      )}
 
                       {/* 3-Section Breakdown Chips */}
                       <div className="grid gap-2.5 pt-1 sm:grid-cols-3">

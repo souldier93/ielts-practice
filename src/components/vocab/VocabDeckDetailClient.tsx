@@ -2,41 +2,54 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Brain,
   CheckCircle2,
+  CheckSquare,
   Copy,
   Download,
+  Folder,
   Layers,
   Loader2,
   Pencil,
   Search,
   Shuffle,
+  Sparkles,
   Star,
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
+  combineUserAndGuestLocalStores,
   getVocabStorageUserKey,
   mergeRemoteAndLocalCardProgress,
+  persistVocabCardProgress,
   readLocalDeckProgress,
-  writeLocalCardProgressPatch,
+  syncLocalVocabProgressToServer,
 } from '@/lib/vocab-session';
 import { speakVocabText } from '@/lib/vocab-speech';
-import { exportVocabToCsv, shuffleArray } from '@/lib/vocab-utils';
+import {
+  exportVocabToCsv,
+  shuffleArray,
+  splitPartOfSpeechAndPhonetic,
+} from '@/lib/vocab-utils';
 import { VocabImportForm } from './VocabImportForm';
 import type {
   VocabCardProgress,
   VocabCardWithProgress,
   VocabDeck,
+  VocabFolder,
 } from '@/lib/vocab-types';
 
 interface VocabDeckDetailClientProps {
   deck: VocabDeck;
   initialCards: VocabCardWithProgress[];
+  initialFolders?: VocabFolder[];
   canEdit: boolean;
   isLoggedIn: boolean;
   userId?: string | null;
@@ -47,13 +60,32 @@ type FilterMode = 'all' | 'starred' | 'learning' | 'known';
 export function VocabDeckDetailClient({
   deck,
   initialCards,
+  initialFolders = [],
   canEdit,
   isLoggedIn,
   userId = null,
 }: VocabDeckDetailClientProps) {
   const router = useRouter();
-  const userKey = getVocabStorageUserKey(userId);
+  const [liveAuth, setLiveAuth] = useState<{
+    isLoggedIn: boolean;
+    userId: string | null;
+  }>({ isLoggedIn, userId });
+  const effectiveLoggedIn = isLoggedIn || liveAuth.isLoggedIn;
+  const effectiveUserId = userId ?? liveAuth.userId;
+  const effectiveCanEdit =
+    canEdit ||
+    Boolean(
+      effectiveLoggedIn &&
+        !deck.is_system &&
+        effectiveUserId &&
+        deck.user_id === effectiveUserId
+    );
+  const userKey = getVocabStorageUserKey(effectiveUserId);
   const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
+  const [folders, setFolders] = useState<VocabFolder[]>(initialFolders);
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(
+    deck.folder_id ?? null
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -62,36 +94,187 @@ export function VocabDeckDetailClient({
   const [editDef, setEditDef] = useState('');
   const [editPhonetic, setEditPhonetic] = useState('');
   const [editExample, setEditExample] = useState('');
+  const [selectDeleteMode, setSelectDeleteMode] = useState(false);
+  const [selectedCardIds, setSelectedCardIds] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [actionError, setActionError] = useState('');
   const [busyAction, setBusyAction] = useState('');
+  const [enriching, setEnriching] = useState(false);
+  const [enrichProgress, setEnrichProgress] = useState<{
+    done: number;
+    remaining: number;
+  } | null>(null);
+  const autoEnrichTriggeredRef = useRef(false);
+  const enrichingRef = useRef(false);
 
-  // Reconcile fresh progress on mount so navigating back from Flashcards/Learn never shows stale counts
+  const missingEnrichCount = useMemo(
+    () =>
+      cards.filter((c) => {
+        const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(c.phonetic);
+        return !partOfSpeech || !ipa || !c.example.trim();
+      }).length,
+    [cards]
+  );
+
+  const runAutoEnrich = useCallback(async () => {
+    if (!effectiveCanEdit || enrichingRef.current) return;
+    enrichingRef.current = true;
+    setEnriching(true);
+    let totalDone = 0;
+
+    try {
+      for (let step = 0; step < 30; step++) {
+        const res = await fetch(`/api/vocab/decks/${deck.id}/enrich`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: 25 }),
+        });
+        if (!res.ok) break;
+        const data = (await res.json().catch(() => null)) as {
+          updatedCards?: Array<{ id: string; phonetic: string; example: string }>;
+          enrichedCount?: number;
+          remainingCount?: number;
+        } | null;
+        if (!data) break;
+
+        const updates = Array.isArray(data.updatedCards) ? data.updatedCards : [];
+        if (updates.length > 0) {
+          const updateMap = new Map(updates.map((u) => [u.id, u]));
+          setCards((prev) =>
+            prev.map((c) => {
+              const hit = updateMap.get(c.id);
+              return hit
+                ? { ...c, phonetic: hit.phonetic, example: hit.example }
+                : c;
+            })
+          );
+          totalDone += updates.length;
+        }
+
+        const remaining = Number(data.remainingCount ?? 0);
+        setEnrichProgress({ done: totalDone, remaining });
+
+        if (remaining <= 0 || updates.length === 0) {
+          break;
+        }
+      }
+    } catch {
+      // Keep any cards already enriched; user can retry with button
+    } finally {
+      enrichingRef.current = false;
+      setEnriching(false);
+    }
+  }, [deck.id, effectiveCanEdit]);
+
+  // Automatically enrich any personal deck cards missing POS, IPA, or example sentence
+  useEffect(() => {
+    if (!effectiveCanEdit || autoEnrichTriggeredRef.current || missingEnrichCount === 0) {
+      return;
+    }
+    autoEnrichTriggeredRef.current = true;
+    const frame = window.requestAnimationFrame(() => {
+      void runAutoEnrich();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [effectiveCanEdit, missingEnrichCount, runAutoEnrich]);
+
+  // Reconcile fresh progress on mount (including migrating guest progress & retrying pending local writes)
   useEffect(() => {
     let cancelled = false;
-    const apply = (remoteRows: VocabCardProgress[] | null) => {
+    const apply = (
+      remoteRows: VocabCardProgress[] | null,
+      targetUserKey: string
+    ) => {
       if (cancelled) return;
-      const localStore = readLocalDeckProgress(userKey, deck.id);
-      setCards(mergeRemoteAndLocalCardProgress(initialCards, remoteRows, localStore));
+      const primary = readLocalDeckProgress(targetUserKey, deck.id);
+      const localStore =
+        targetUserKey !== 'guest'
+          ? combineUserAndGuestLocalStores(
+              primary,
+              readLocalDeckProgress('guest', deck.id)
+            )
+          : primary;
+      setCards(
+        mergeRemoteAndLocalCardProgress(initialCards, remoteRows, localStore)
+      );
     };
 
-    const frame = window.requestAnimationFrame(() => apply(null));
-    if (isLoggedIn) {
-      void fetch(`/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`, {
-        cache: 'no-store',
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && Array.isArray(data.progress)) {
-            apply(data.progress as VocabCardProgress[]);
+    const frame = window.requestAnimationFrame(() => apply(null, userKey));
+
+    const fetchAndSync = async () => {
+      try {
+        const res = await fetch(
+          `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data || !Array.isArray(data.progress)) return;
+
+        const remoteRows = data.progress as VocabCardProgress[];
+        if (data.authenticated && data.userId) {
+          const resolvedUid = String(data.userId);
+          setLiveAuth((prev) =>
+            prev.isLoggedIn && prev.userId === resolvedUid
+              ? prev
+              : { isLoggedIn: true, userId: resolvedUid }
+          );
+          if (!deck.is_system) {
+            void fetch('/api/vocab/folders', { cache: 'no-store' })
+              .then((r) => (r.ok ? r.json().catch(() => null) : null))
+              .then((fData) => {
+                if (!cancelled && Array.isArray(fData?.folders)) {
+                  setFolders(fData.folders as VocabFolder[]);
+                }
+              })
+              .catch(() => {});
           }
-        })
-        .catch(() => {});
-    }
+          const syncRes = await syncLocalVocabProgressToServer(resolvedUid, {
+            deckId: deck.id,
+            remoteRows,
+          });
+          if (cancelled) return;
+
+          if (syncRes.syncedCount > 0) {
+            const freshRes = await fetch(
+              `/api/vocab/progress?deckId=${encodeURIComponent(deck.id)}`,
+              { cache: 'no-store' }
+            );
+            const freshData = freshRes.ok
+              ? await freshRes.json().catch(() => null)
+              : null;
+            if (!cancelled && Array.isArray(freshData?.progress)) {
+              apply(freshData.progress as VocabCardProgress[], resolvedUid);
+              return;
+            }
+          }
+
+          apply(remoteRows, resolvedUid);
+        } else {
+          apply(null, 'guest');
+        }
+      } catch {
+        // Keep local progress visible when offline/restarting
+      }
+    };
+
+    void fetchAndSync();
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      void fetchAndSync();
+    };
+    window.addEventListener('online', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
+      window.removeEventListener('online', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
     };
-  }, [deck.id, initialCards, isLoggedIn, userKey]);
+  }, [deck.id, deck.is_system, initialCards, userKey]);
 
   const starredCount = cards.filter((c) => c.is_starred).length;
   const knownCount = cards.filter(
@@ -154,22 +337,13 @@ export function VocabDeckDetailClient({
     setCards((prev) =>
       prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
     );
-    writeLocalCardProgressPatch(userKey, deck.id, card.id, {
-      is_starred: nextStar,
+    await persistVocabCardProgress({
+      userKey,
+      isLoggedIn: effectiveLoggedIn,
+      deckId: deck.id,
+      cardId: card.id,
+      patch: { is_starred: nextStar },
     });
-
-    if (isLoggedIn) {
-      await fetch('/api/vocab/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        keepalive: true,
-        body: JSON.stringify({
-          cardId: card.id,
-          deckId: deck.id,
-          is_starred: nextStar,
-        }),
-      }).catch(() => {});
-    }
   }
 
   function handleShuffleDisplay() {
@@ -195,7 +369,7 @@ export function VocabDeckDetailClient({
   }
 
   async function handleCloneDeck() {
-    if (!isLoggedIn || busyAction) return;
+    if (!effectiveLoggedIn || busyAction) return;
     setBusyAction('cloning');
     try {
       const res = await fetch('/api/vocab/decks', {
@@ -222,11 +396,12 @@ export function VocabDeckDetailClient({
   }
 
   async function handleDeleteDeck() {
-    if (!canEdit || busyAction) return;
+    if (!effectiveCanEdit || busyAction) return;
     if (!window.confirm(`Xóa vĩnh viễn bộ từ "${deck.title}" và toàn bộ thẻ bên trong?`)) {
       return;
     }
     setBusyAction('deleting_deck');
+    setActionError('');
     try {
       const res = await fetch(`/api/vocab/decks/${deck.id}`, {
         method: 'DELETE',
@@ -234,7 +409,33 @@ export function VocabDeckDetailClient({
       if (res.ok) {
         router.push('/vocab');
         router.refresh();
+      } else {
+        const payload = await res.json().catch(() => null);
+        setActionError(payload?.error || 'Không thể xóa bộ từ vựng.');
       }
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleMoveFolder(nextFolderId: string | null) {
+    if (!effectiveCanEdit || busyAction) return;
+    setBusyAction('moving_folder');
+    setActionError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId: nextFolderId }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setActionError(payload?.error || 'Không thể chuyển thư mục cho học phần.');
+        return;
+      }
+      setCurrentFolderId(nextFolderId);
+    } catch {
+      setActionError('Lỗi kết nối khi cập nhật thư mục.');
     } finally {
       setBusyAction('');
     }
@@ -251,6 +452,7 @@ export function VocabDeckDetailClient({
   async function saveCardEdit(cardId: string) {
     if (!editTerm.trim() || !editDef.trim()) return;
     setBusyAction(`edit-${cardId}`);
+    setActionError('');
     try {
       const res = await fetch(`/api/vocab/decks/${deck.id}/cards`, {
         method: 'PATCH',
@@ -278,22 +480,82 @@ export function VocabDeckDetailClient({
           )
         );
         setEditingCardId(null);
+      } else {
+        const payload = await res.json().catch(() => null);
+        setActionError(payload?.error || 'Không thể cập nhật thẻ từ.');
       }
     } finally {
       setBusyAction('');
     }
   }
 
-  async function deleteCard(cardId: string) {
-    setBusyAction(`del-${cardId}`);
+  async function deleteCard(card: VocabCardWithProgress) {
+    if (!effectiveCanEdit || busyAction) return;
+    if (!window.confirm(`Xóa vĩnh viễn thẻ "${card.term}" khỏi học phần này?`)) {
+      return;
+    }
+    setBusyAction(`del-${card.id}`);
+    setActionError('');
     try {
       const res = await fetch(
-        `/api/vocab/decks/${deck.id}/cards?cardId=${encodeURIComponent(cardId)}`,
+        `/api/vocab/decks/${deck.id}/cards?cardId=${encodeURIComponent(card.id)}`,
         { method: 'DELETE' }
       );
       if (res.ok) {
-        setCards((prev) => prev.filter((c) => c.id !== cardId));
+        setCards((prev) => prev.filter((c) => c.id !== card.id));
+        setSelectedCardIds((prev) => {
+          if (!(card.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[card.id];
+          return next;
+        });
+      } else {
+        const payload = await res.json().catch(() => null);
+        setActionError(payload?.error || 'Không thể xóa thẻ từ này.');
       }
+    } catch {
+      setActionError('Lỗi kết nối khi xóa thẻ từ.');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  const selectedIdsList = useMemo(
+    () =>
+      Object.entries(selectedCardIds)
+        .filter(([, checked]) => checked)
+        .map(([id]) => id),
+    [selectedCardIds]
+  );
+
+  async function handleBulkDeleteCards() {
+    if (!effectiveCanEdit || busyAction || selectedIdsList.length === 0) return;
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn ${selectedIdsList.length} thẻ từ đã chọn khỏi học phần này? Thao tác không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+    setBusyAction('bulk_delete');
+    setActionError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}/cards`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardIds: selectedIdsList }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setActionError(payload?.error || 'Không thể xóa các thẻ đã chọn.');
+        return;
+      }
+      const deletedSet = new Set(selectedIdsList);
+      setCards((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+      setSelectedCardIds({});
+      setSelectDeleteMode(false);
+    } catch {
+      setActionError('Lỗi kết nối khi xóa nhiều thẻ từ.');
     } finally {
       setBusyAction('');
     }
@@ -371,7 +633,49 @@ export function VocabDeckDetailClient({
 
           {/* Management Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            {canEdit && (
+            {effectiveCanEdit && folders.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-900">
+                <Folder className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />
+                <span className="sr-only">Thư mục của bộ từ này</span>
+                <select
+                  value={currentFolderId ?? ''}
+                  disabled={busyAction === 'moving_folder'}
+                  onChange={(e) =>
+                    void handleMoveFolder(e.target.value || null)
+                  }
+                  className="bg-transparent text-xs font-bold text-indigo-950 focus:outline-none"
+                >
+                  <option value="">Chưa xếp thư mục</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {effectiveCanEdit && (missingEnrichCount > 0 || enriching) && (
+              <button
+                type="button"
+                onClick={() => void runAutoEnrich()}
+                disabled={enriching}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-800 disabled:opacity-75 sm:text-sm"
+              >
+                {enriching ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>
+                  {enriching
+                    ? `Đang bổ sung (${enrichProgress?.remaining ?? missingEnrichCount} còn lại)...`
+                    : `Bổ sung loại từ & ví dụ (${missingEnrichCount})`}
+                </span>
+              </button>
+            )}
+
+            {effectiveCanEdit && (
               <button
                 type="button"
                 onClick={() => setShowAddModal(true)}
@@ -382,7 +686,7 @@ export function VocabDeckDetailClient({
               </button>
             )}
 
-            {!canEdit && isLoggedIn && (
+            {!effectiveCanEdit && effectiveLoggedIn && (
               <button
                 type="button"
                 onClick={handleCloneDeck}
@@ -407,7 +711,7 @@ export function VocabDeckDetailClient({
               Xuất CSV
             </button>
 
-            {canEdit && (
+            {effectiveCanEdit && (
               <button
                 type="button"
                 onClick={handleDeleteDeck}
@@ -501,8 +805,28 @@ export function VocabDeckDetailClient({
         </div>
       </section>
 
-      {/* Word List Toolbar: Search, Filter & Shuffle */}
+      {/* Word List Toolbar: Search, Filter, Shuffle & Bulk Delete */}
       <section className="space-y-4">
+        {actionError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+              {actionError}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              aria-label="Đóng thông báo lỗi"
+              className="rounded p-1 hover:bg-rose-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -528,7 +852,7 @@ export function VocabDeckDetailClient({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 sm:w-64">
               <label htmlFor="vocab-search-input" className="sr-only">
                 Tìm kiếm thuật ngữ trong bộ từ
@@ -556,8 +880,80 @@ export function VocabDeckDetailClient({
               <Shuffle className="h-4 w-4 text-teal-700" aria-hidden="true" />
               <span className="hidden sm:inline">Trộn danh sách</span>
             </button>
+
+            {effectiveCanEdit && cards.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectDeleteMode((prev) => {
+                    if (prev) setSelectedCardIds({});
+                    return !prev;
+                  });
+                }}
+                aria-pressed={selectDeleteMode}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  selectDeleteMode
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-rose-200 hover:bg-rose-50/70 hover:text-rose-800'
+                }`}
+              >
+                <CheckSquare className="h-4 w-4" aria-hidden="true" />
+                <span>{selectDeleteMode ? 'Thoát chọn xóa' : 'Chọn xóa nhiều thẻ'}</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Bulk Delete Action Bar */}
+        {effectiveCanEdit && selectDeleteMode && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-rose-950">
+              <span>
+                Đã chọn{' '}
+                <strong className="text-rose-700">{selectedIdsList.length}</strong>{' '}
+                thẻ từ
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const next: Record<string, boolean> = { ...selectedCardIds };
+                  for (const c of filteredCards) next[c.id] = true;
+                  setSelectedCardIds(next);
+                }}
+                className="font-bold text-teal-800 underline-offset-2 hover:underline"
+              >
+                Chọn tất cả đang hiện ({filteredCards.length})
+              </button>
+              {selectedIdsList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCardIds({})}
+                  className="font-semibold text-slate-600 underline-offset-2 hover:underline"
+                >
+                  Bỏ chọn
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={
+                  selectedIdsList.length === 0 || busyAction === 'bulk_delete'
+                }
+                onClick={() => void handleBulkDeleteCards()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busyAction === 'bulk_delete' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Xóa {selectedIdsList.length} thẻ đã chọn</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Terms List */}
         {filteredCards.length === 0 ? (
@@ -611,12 +1007,13 @@ export function VocabDeckDetailClient({
                           htmlFor={`edit-ph-${card.id}`}
                           className="block text-xs font-semibold text-slate-600"
                         >
-                          Phiên âm
+                          Loại từ & Phiên âm
                         </label>
                         <input
                           id={`edit-ph-${card.id}`}
                           type="text"
                           value={editPhonetic}
+                          placeholder="(adj) /spɒnˈteɪ.ni.əs/"
                           onChange={(e) => setEditPhonetic(e.target.value)}
                           className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-800"
                         />
@@ -626,7 +1023,7 @@ export function VocabDeckDetailClient({
                           htmlFor={`edit-ex-${card.id}`}
                           className="block text-xs font-semibold text-slate-600"
                         >
-                          Ví dụ
+                          Câu ngữ cảnh (ví dụ)
                         </label>
                         <input
                           id={`edit-ex-${card.id}`}
@@ -658,17 +1055,48 @@ export function VocabDeckDetailClient({
                 );
               }
 
+              const { partOfSpeech, ipa } = splitPartOfSpeechAndPhonetic(
+                card.phonetic
+              );
+
+              const isSelectedForDelete = Boolean(selectedCardIds[card.id]);
+
               return (
                 <div
                   key={card.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center"
+                  className={`flex flex-col justify-between gap-3 rounded-xl border p-4 shadow-2xs transition sm:flex-row sm:items-center ${
+                    isSelectedForDelete
+                      ? 'border-rose-300 bg-rose-50/40'
+                      : 'border-slate-200 bg-white'
+                  }`}
                 >
+                  {effectiveCanEdit && selectDeleteMode && (
+                    <label className="flex shrink-0 cursor-pointer items-center">
+                      <input
+                        type="checkbox"
+                        checked={isSelectedForDelete}
+                        onChange={(e) =>
+                          setSelectedCardIds((prev) => ({
+                            ...prev,
+                            [card.id]: e.target.checked,
+                          }))
+                        }
+                        aria-label={`Chọn xóa thẻ ${card.term}`}
+                        className="h-4 w-4 rounded border-slate-300 accent-rose-600"
+                      />
+                    </label>
+                  )}
                   <div className="grid flex-1 gap-3 sm:grid-cols-12 sm:items-center">
                     <div className="sm:col-span-5 sm:border-r sm:border-slate-100 sm:pr-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-base font-bold text-slate-900">
                           {card.term}
                         </p>
+                        {partOfSpeech && (
+                          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200/80">
+                            {partOfSpeech}
+                          </span>
+                        )}
                         {(card.flashcard_status === 'known' ||
                           card.learn_status === 'mastered') && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
@@ -684,9 +1112,9 @@ export function VocabDeckDetailClient({
                             </span>
                           )}
                       </div>
-                      {card.phonetic && (
-                        <p className="font-mono text-xs text-slate-500">
-                          {card.phonetic}
+                      {ipa && (
+                        <p className="mt-0.5 font-mono text-xs text-slate-500">
+                          {ipa}
                         </p>
                       )}
                     </div>
@@ -695,7 +1123,10 @@ export function VocabDeckDetailClient({
                         {card.definition}
                       </p>
                       {card.example && (
-                        <p className="mt-1 text-xs italic text-slate-500">
+                        <p className="mt-1.5 text-xs italic leading-relaxed text-slate-600">
+                          <span className="not-italic font-semibold text-teal-800">
+                            Ví dụ:{' '}
+                          </span>
                           “{card.example}”
                         </p>
                       )}
@@ -733,11 +1164,12 @@ export function VocabDeckDetailClient({
                       <Volume2 className="h-4 w-4" aria-hidden="true" />
                     </button>
 
-                    {canEdit && (
+                    {effectiveCanEdit && (
                       <>
                         <button
                           type="button"
                           onClick={() => startEditingCard(card)}
+                          title="Sửa thẻ từ"
                           aria-label={`Sửa thẻ ${card.term}`}
                           className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
                         >
@@ -745,12 +1177,17 @@ export function VocabDeckDetailClient({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void deleteCard(card.id)}
+                          onClick={() => void deleteCard(card)}
                           disabled={busyAction === `del-${card.id}`}
+                          title="Xóa thẻ từ này"
                           aria-label={`Xóa thẻ ${card.term}`}
-                          className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                          className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                         >
-                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          {busyAction === `del-${card.id}` ? (
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          )}
                         </button>
                       </>
                     )}

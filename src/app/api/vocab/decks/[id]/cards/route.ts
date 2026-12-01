@@ -1,6 +1,16 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import { after, NextResponse, type NextRequest } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import {
+  cardNeedsEnrichment,
+  enrichParsedVocabRows,
+} from '@/lib/vocab-enrich';
+import {
+  enrichAndPersistDeckCards,
+  type PersistedCardToEnrich,
+} from '@/lib/vocab-enrich-server';
 import type { ParsedVocabRow } from '@/lib/vocab-types';
+
+const INLINE_ENRICH_MAX_CARDS = 15;
 
 export async function POST(
   request: NextRequest,
@@ -67,15 +77,20 @@ export async function POST(
 
   const startOrder = (existingLast?.order_index ?? 0) + 1;
 
+  const enrichInline = valid.length <= INLINE_ENRICH_MAX_CARDS;
+  const preparedValid = enrichInline
+    ? await enrichParsedVocabRows(valid, { concurrency: 8 })
+    : valid;
+
   const { data: inserted, error } = await supabase
     .from('vocab_cards')
     .insert(
-      valid.map((c, idx) => ({
+      preparedValid.map((c, idx) => ({
         deck_id: deckId,
         term: c.term,
         definition: c.definition,
-        phonetic: c.phonetic,
-        example: c.example,
+        phonetic: c.phonetic ?? '',
+        example: c.example ?? '',
         order_index: startOrder + idx,
       }))
     )
@@ -83,6 +98,24 @@ export async function POST(
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  if (!enrichInline && Array.isArray(inserted)) {
+    const pendingBg = (inserted as PersistedCardToEnrich[]).filter((c) =>
+      cardNeedsEnrichment(c)
+    );
+    if (pendingBg.length > 0) {
+      after(async () => {
+        try {
+          await enrichAndPersistDeckCards(supabase, pendingBg, {
+            chunkSize: 25,
+            concurrency: 8,
+          });
+        } catch {
+          // Non-fatal; deck page auto-enriches remaining cards cleanly
+        }
+      });
+    }
   }
 
   // Touch parent deck updated_at
@@ -148,9 +181,25 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id: deckId } = await context.params;
-  const cardId = request.nextUrl.searchParams.get('cardId');
-  if (!cardId) {
-    return NextResponse.json({ error: 'Thiếu cardId.' }, { status: 400 });
+  const queryCardId = request.nextUrl.searchParams.get('cardId');
+  const body = queryCardId ? null : await request.json().catch(() => null);
+  const targetCardIds: string[] = queryCardId
+    ? [queryCardId.trim()]
+    : Array.isArray(body?.cardIds)
+      ? Array.from(
+          new Set(
+            body.cardIds
+              .map((x: unknown) => String(x ?? '').trim())
+              .filter((x: string) => x.length > 0)
+          )
+        )
+      : [];
+
+  if (targetCardIds.length === 0) {
+    return NextResponse.json(
+      { error: 'Thiếu mã thẻ từ cần xóa.' },
+      { status: 400 }
+    );
   }
 
   const supabase = await createSupabaseServerClient();
@@ -165,21 +214,41 @@ export async function DELETE(
     return NextResponse.json({ error: 'Vui lòng đăng nhập.' }, { status: 401 });
   }
 
+  const { data: ownedDeck } = await supabase
+    .from('vocab_decks')
+    .select('id')
+    .eq('id', deckId)
+    .eq('user_id', user.id)
+    .eq('is_system', false)
+    .maybeSingle();
+
+  if (!ownedDeck) {
+    return NextResponse.json(
+      { error: 'Không có quyền xóa thẻ trong bộ từ vựng này.' },
+      { status: 403 }
+    );
+  }
+
   const { error, count } = await supabase
     .from('vocab_cards')
     .delete({ count: 'exact' })
-    .eq('id', cardId)
-    .eq('deck_id', deckId);
+    .eq('deck_id', deckId)
+    .in('id', targetCardIds);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
   if (!count) {
     return NextResponse.json(
-      { error: 'Không tìm thấy thẻ hoặc không có quyền xóa.' },
+      { error: 'Không tìm thấy thẻ từ hoặc thẻ đã bị xóa trước đó.' },
       { status: 404 }
     );
   }
 
-  return NextResponse.json({ deleted: true });
+  await supabase
+    .from('vocab_decks')
+    .update({ updated_at: new Date().toISOString() })
+    .eq('id', deckId);
+
+  return NextResponse.json({ deleted: true, deletedCount: count });
 }
