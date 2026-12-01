@@ -7,6 +7,7 @@ import {
   AlertCircle,
   BookMarked,
   Brain,
+  CheckSquare,
   Folder,
   FolderInput,
   FolderOpen,
@@ -95,6 +96,11 @@ export function VocabHubClient({
   const [assignError, setAssignError] = useState('');
 
   const [busyDeckId, setBusyDeckId] = useState<string | null>(null);
+  const [selectDeleteDecksMode, setSelectDeleteDecksMode] = useState(false);
+  const [selectedDeckIds, setSelectedDeckIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [bulkDeletingDecks, setBulkDeletingDecks] = useState(false);
   const [hubError, setHubError] = useState('');
 
   const readStoresForDecks = useCallback(
@@ -593,10 +599,66 @@ export function VocabHubClient({
         return;
       }
       setDeckList((prev) => prev.filter((d) => d.id !== deck.id));
+      setSelectedDeckIds((prev) => {
+        if (!(deck.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[deck.id];
+        return next;
+      });
     } catch {
       setHubError('Lỗi kết nối khi xóa học phần.');
     } finally {
       setBusyDeckId(null);
+    }
+  }
+
+  const selectedDeckIdsList = Object.entries(selectedDeckIds)
+    .filter(([, checked]) => checked)
+    .map(([id]) => id);
+
+  async function handleBulkDeleteDecks() {
+    if (bulkDeletingDecks || selectedDeckIdsList.length === 0) return;
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn ${selectedDeckIdsList.length} học phần đã chọn và toàn bộ thẻ từ bên trong? Thao tác không thể hoàn tác.`
+      )
+    ) {
+      return;
+    }
+
+    setBulkDeletingDecks(true);
+    setHubError('');
+    const deletedIds = new Set<string>();
+    let failedCount = 0;
+
+    try {
+      for (const id of selectedDeckIdsList) {
+        try {
+          const res = await fetch(`/api/vocab/decks/${id}`, {
+            method: 'DELETE',
+          });
+          if (res.ok) {
+            deletedIds.add(id);
+          } else {
+            failedCount++;
+          }
+        } catch {
+          failedCount++;
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        setDeckList((prev) => prev.filter((d) => !deletedIds.has(d.id)));
+      }
+      setSelectedDeckIds({});
+      setSelectDeleteDecksMode(false);
+      if (failedCount > 0) {
+        setHubError(
+          `Đã xóa ${deletedIds.size} học phần, nhưng có ${failedCount} học phần không thể xóa.`
+        );
+      }
+    } finally {
+      setBulkDeletingDecks(false);
     }
   }
 
@@ -675,6 +737,28 @@ export function VocabHubClient({
                 <FolderPlus className="h-4 w-4 text-teal-700" aria-hidden="true" />
                 Tạo thư mục
               </button>
+              {userDecks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectDeleteDecksMode((prev) => {
+                      if (prev) setSelectedDeckIds({});
+                      return !prev;
+                    });
+                  }}
+                  aria-pressed={selectDeleteDecksMode}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition sm:text-sm ${
+                    selectDeleteDecksMode
+                      ? 'border-rose-300 bg-rose-50 text-rose-800'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-rose-200 hover:bg-rose-50/70 hover:text-rose-800'
+                  }`}
+                >
+                  <CheckSquare className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {selectDeleteDecksMode ? 'Thoát chọn xóa' : 'Chọn xóa nhiều bộ'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -861,6 +945,56 @@ export function VocabHubClient({
             </div>
           )}
 
+          {selectDeleteDecksMode && filteredUserDecks.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-rose-950">
+                <span>
+                  Đã chọn{' '}
+                  <strong className="text-rose-700">
+                    {selectedDeckIdsList.length}
+                  </strong>{' '}
+                  học phần
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, boolean> = { ...selectedDeckIds };
+                    for (const d of filteredUserDecks) next[d.id] = true;
+                    setSelectedDeckIds(next);
+                  }}
+                  className="font-bold text-teal-800 underline-offset-2 hover:underline"
+                >
+                  Chọn tất cả đang hiện ({filteredUserDecks.length})
+                </button>
+                {selectedDeckIdsList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDeckIds({})}
+                    className="font-semibold text-slate-600 underline-offset-2 hover:underline"
+                  >
+                    Bỏ chọn
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  selectedDeckIdsList.length === 0 || bulkDeletingDecks
+                }
+                onClick={() => void handleBulkDeleteDecks()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {bulkDeletingDecks ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Xóa {selectedDeckIdsList.length} bộ đã chọn</span>
+              </button>
+            </div>
+          )}
+
           {userDecks.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-7 text-center">
               <p className="text-sm text-slate-600">
@@ -914,7 +1048,15 @@ export function VocabHubClient({
                       ? folderNameById.get(deck.folder_id) ?? null
                       : null
                   }
-                  busy={busyDeckId === deck.id}
+                  busy={busyDeckId === deck.id || bulkDeletingDecks}
+                  selectMode={selectDeleteDecksMode}
+                  selected={Boolean(selectedDeckIds[deck.id])}
+                  onToggleSelect={(checked) =>
+                    setSelectedDeckIds((prev) => ({
+                      ...prev,
+                      [deck.id]: checked,
+                    }))
+                  }
                   onMoveFolder={(nextId) =>
                     void handleMoveDeckFolder(deck.id, nextId)
                   }
@@ -1224,6 +1366,9 @@ function DeckSummaryCard({
   folders = [],
   folderName = null,
   busy = false,
+  selectMode = false,
+  selected = false,
+  onToggleSelect,
   onMoveFolder,
   onDeleteDeck,
 }: {
@@ -1231,6 +1376,9 @@ function DeckSummaryCard({
   folders?: VocabFolder[];
   folderName?: string | null;
   busy?: boolean;
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (checked: boolean) => void;
   onMoveFolder?: (nextFolderId: string | null) => void;
   onDeleteDeck?: () => void;
 }) {
@@ -1250,13 +1398,30 @@ function DeckSummaryCard({
       : 0;
 
   return (
-    <article className="card-interactive animate-fade-up flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs hover:border-teal-300">
+    <article
+      className={`card-interactive animate-fade-up flex flex-col justify-between rounded-2xl border p-5 shadow-xs transition ${
+        selected
+          ? 'border-rose-400 bg-rose-50/30 ring-1 ring-rose-200'
+          : 'border-slate-200 bg-white hover:border-teal-300'
+      }`}
+    >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-700">
-            <BookMarked className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-            {deck.cardCount} thuật ngữ
-          </span>
+          <div className="flex items-center gap-2">
+            {!deck.is_system && selectMode && onToggleSelect && (
+              <input
+                type="checkbox"
+                checked={selected}
+                onChange={(e) => onToggleSelect(e.target.checked)}
+                aria-label={`Chọn xóa học phần ${deck.title}`}
+                className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-rose-600"
+              />
+            )}
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-700">
+              <BookMarked className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+              {deck.cardCount} thuật ngữ
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {folderName && (
               <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200/80">
@@ -1273,6 +1438,23 @@ function DeckSummaryCard({
             <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
               {deck.is_system ? 'Bộ mẫu IELTS' : 'Của tôi'}
             </span>
+            {!deck.is_system && onDeleteDeck && (
+              <button
+                type="button"
+                onClick={onDeleteDeck}
+                disabled={busy}
+                title="Xóa học phần này"
+                aria-label={`Xóa học phần ${deck.title}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+              >
+                {busy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Xóa</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1314,49 +1496,26 @@ function DeckSummaryCard({
         </div>
       </div>
 
-      {/* Personal Deck Quick Organize & Delete Controls */}
-      {!deck.is_system && (onMoveFolder || onDeleteDeck) && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          {folders.length > 0 && onMoveFolder ? (
-            <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-xs text-slate-600">
-              <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
-              <span className="sr-only">Thư mục của {deck.title}</span>
-              <select
-                value={deck.folder_id ?? ''}
-                disabled={busy}
-                onChange={(e) => onMoveFolder(e.target.value || null)}
-                className="max-w-[200px] truncate rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-300 disabled:opacity-50"
-              >
-                <option value="">Chưa xếp thư mục</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <span className="text-[11px] text-slate-400">
-              Tạo thư mục ở trên để phân loại
-            </span>
-          )}
-
-          {onDeleteDeck && (
-            <button
-              type="button"
-              onClick={onDeleteDeck}
+      {/* Personal Deck Quick Folder Selector */}
+      {!deck.is_system && folders.length > 0 && onMoveFolder && (
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <label className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-xs text-slate-600">
+            <Folder className="h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
+            <span className="shrink-0 font-semibold">Thư mục:</span>
+            <select
+              value={deck.folder_id ?? ''}
               disabled={busy}
-              aria-label={`Xóa học phần ${deck.title}`}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+              onChange={(e) => onMoveFolder(e.target.value || null)}
+              className="max-w-[220px] truncate rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-300 disabled:opacity-50"
             >
-              {busy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>Xóa bộ</span>
-            </button>
-          )}
+              <option value="">Chưa xếp thư mục</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       )}
 

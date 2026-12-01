@@ -17,6 +17,7 @@ import {
   Shuffle,
   Star,
   Sun,
+  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -73,6 +74,12 @@ export function LearnClient({
   }>({ isLoggedIn, userId });
   const effectiveLoggedIn = isLoggedIn || liveAuth.isLoggedIn;
   const effectiveUserId = userId ?? liveAuth.userId;
+  const effectiveCanEdit = Boolean(
+    !deck.is_system &&
+      effectiveLoggedIn &&
+      effectiveUserId &&
+      deck.user_id === effectiveUserId
+  );
   const userKey = getVocabStorageUserKey(effectiveUserId);
   const initialResume = useMemo(
     () =>
@@ -93,6 +100,7 @@ export function LearnClient({
   const [showOptionsModal, setShowOptionsModal] = useState(false);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Round session state
@@ -353,6 +361,109 @@ export function LearnClient({
     },
     [persistProgress]
   );
+
+  const handleDeleteActiveCard = useCallback(async () => {
+    if (!effectiveCanEdit || !activeCard || deletingCardId) return;
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn thẻ "${activeCard.term}" khỏi học phần này?`
+      )
+    ) {
+      return;
+    }
+
+    const targetId = activeCard.id;
+    hasUserActedRef.current = true;
+    setDeletingCardId(targetId);
+    setSyncWarning(null);
+
+    try {
+      const res = await fetch(
+        `/api/vocab/decks/${deck.id}/cards?cardId=${encodeURIComponent(targetId)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        setSyncWarning(payload?.error || 'Không thể xóa thẻ từ này.');
+        return;
+      }
+
+      const nextCards = cards.filter((c) => c.id !== targetId);
+      const nextRoundIds = roundCardIds.filter((id) => id !== targetId);
+      const nextOutcomes = roundOutcomes.filter((o) => o.cardId !== targetId);
+
+      setCards(nextCards);
+      setCardRevealed(false);
+      setSelectedChoiceId(null);
+      setWrittenInput('');
+      setAnswerFeedback(null);
+
+      if (nextRoundIds.length === 0 || stepIndex >= nextRoundIds.length) {
+        // Either finish current round at checkpoint or select next round if no outcomes yet
+        if (nextOutcomes.length > 0) {
+          setRoundCardIds(nextRoundIds);
+          setRoundOutcomes(nextOutcomes);
+          setStepIndex(0);
+          setPhase('checkpoint');
+          saveLearnSnapshot({
+            roundCardIds: nextRoundIds,
+            stepIndex: 0,
+            roundNumber,
+            phase: 'checkpoint',
+            roundOutcomes: nextOutcomes,
+            options,
+          });
+        } else {
+          const freshRound = selectNextLearnRound(nextCards, {
+            starredOnly: options.starredOnly,
+            shuffle: options.shuffle,
+            roundSize: options.roundSize,
+          }).map((c) => c.id);
+          const nextPhase: 'question' | 'checkpoint' =
+            freshRound.length > 0 ? 'question' : 'checkpoint';
+          setRoundCardIds(freshRound);
+          setRoundOutcomes([]);
+          setStepIndex(0);
+          setPhase(nextPhase);
+          saveLearnSnapshot({
+            roundCardIds: freshRound,
+            stepIndex: 0,
+            roundNumber,
+            phase: nextPhase,
+            roundOutcomes: [],
+            options,
+          });
+        }
+      } else {
+        setRoundCardIds(nextRoundIds);
+        setRoundOutcomes(nextOutcomes);
+        saveLearnSnapshot({
+          roundCardIds: nextRoundIds,
+          stepIndex,
+          roundNumber,
+          phase: 'question',
+          roundOutcomes: nextOutcomes,
+          options,
+        });
+      }
+    } catch {
+      setSyncWarning('Lỗi kết nối khi xóa thẻ từ.');
+    } finally {
+      setDeletingCardId(null);
+    }
+  }, [
+    activeCard,
+    cards,
+    deck.id,
+    deletingCardId,
+    effectiveCanEdit,
+    options,
+    roundCardIds,
+    roundNumber,
+    roundOutcomes,
+    saveLearnSnapshot,
+    stepIndex,
+  ]);
 
   const resetQuestionInputs = useCallback(() => {
     setCardRevealed(false);
@@ -1010,6 +1121,18 @@ export function LearnClient({
                       >
                         <Volume2 className="h-4 w-4" aria-hidden="true" />
                       </button>
+                      {effectiveCanEdit && (
+                        <button
+                          type="button"
+                          disabled={deletingCardId === activeCard.id}
+                          onClick={() => void handleDeleteActiveCard()}
+                          title="Xóa thẻ từ này"
+                          aria-label={`Xóa thẻ ${activeCard.term}`}
+                          className="rounded-lg p-2 opacity-70 transition hover:bg-rose-500/20 hover:text-rose-400 hover:opacity-100 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1128,6 +1251,18 @@ export function LearnClient({
                     >
                       <Volume2 className="h-4 w-4" aria-hidden="true" />
                     </button>
+                    {effectiveCanEdit && (
+                      <button
+                        type="button"
+                        disabled={deletingCardId === activeCard.id}
+                        onClick={() => void handleDeleteActiveCard()}
+                        title="Xóa thẻ từ này"
+                        aria-label={`Xóa thẻ ${activeCard.term}`}
+                        className="rounded-lg p-2 opacity-70 transition hover:bg-rose-500/20 hover:text-rose-400 hover:opacity-100 disabled:opacity-40"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1297,6 +1432,18 @@ export function LearnClient({
                     >
                       <Volume2 className="h-4 w-4" aria-hidden="true" />
                     </button>
+                    {effectiveCanEdit && (
+                      <button
+                        type="button"
+                        disabled={deletingCardId === activeCard.id}
+                        onClick={() => void handleDeleteActiveCard()}
+                        title="Xóa thẻ từ này"
+                        aria-label={`Xóa thẻ ${activeCard.term}`}
+                        className="rounded-lg p-2 opacity-70 transition hover:bg-rose-500/20 hover:text-rose-400 hover:opacity-100 disabled:opacity-40"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
