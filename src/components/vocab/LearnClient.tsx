@@ -761,7 +761,7 @@ export function LearnClient({
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, [showModeMenu]);
 
-  // Keyboard shortcuts: Checkpoint "Nhấn phím bất kỳ để tiếp tục", MC 1-4, Flashcard flip
+  // Keyboard shortcuts: Enter = lật từ / tiếp tục, Space = đánh dấu sao, ArrowLeft = Không biết, ArrowRight = Đã biết, MC 1-4
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -776,9 +776,17 @@ export function LearnClient({
       }
       if (showOptionsModal) return;
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       if (phase === 'checkpoint') {
+        if (
+          e.key === 'Shift' ||
+          e.key === 'Control' ||
+          e.key === 'Alt' ||
+          e.key === 'Meta'
+        ) {
+          return;
+        }
         if (masteredCount < totalPoolCount) {
           e.preventDefault();
           startNextRound();
@@ -786,17 +794,35 @@ export function LearnClient({
         return;
       }
 
+      if (e.code === 'Space') {
+        if (activeCard) {
+          e.preventDefault();
+          toggleStar(activeCard);
+        }
+        return;
+      }
+
       if (answerFeedback) {
-        if (e.key === 'Enter' || e.code === 'Space') {
+        if (e.key === 'Enter') {
+          if (tag === 'A') return;
           e.preventDefault();
           advanceQuestion();
         }
         return;
       }
 
-      if (questionKind === 'flashcard' && e.code === 'Space') {
-        e.preventDefault();
-        setCardRevealed((r) => !r);
+      if (questionKind === 'flashcard') {
+        if (e.key === 'Enter') {
+          if (tag === 'A') return;
+          e.preventDefault();
+          setCardRevealed((r) => !r);
+        } else if (e.key === 'ArrowLeft' && activeCard) {
+          e.preventDefault();
+          recordAnswerOutcome(activeCard, false, true);
+        } else if (e.key === 'ArrowRight' && activeCard) {
+          e.preventDefault();
+          recordAnswerOutcome(activeCard, true, true);
+        }
       } else if (questionKind === 'multiple_choice') {
         const idx = Number(e.key) - 1;
         if (idx >= 0 && idx < mcChoices.length) {
@@ -809,6 +835,7 @@ export function LearnClient({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeCard,
     advanceQuestion,
     answerFeedback,
     handleSelectMultipleChoice,
@@ -816,9 +843,11 @@ export function LearnClient({
     mcChoices,
     phase,
     questionKind,
+    recordAnswerOutcome,
     showModeMenu,
     showOptionsModal,
     startNextRound,
+    toggleStar,
     totalPoolCount,
   ]);
 
@@ -1182,8 +1211,8 @@ export function LearnClient({
                         )}
                       </div>
                     ) : (
-                      <span className="mt-6 text-xs font-medium opacity-60">
-                        Nhấp vào thẻ hoặc nhấn Phím cách để xem đáp án
+                      <span className="mt-6 text-xs font-medium opacity-70">
+                        Nhấp vào thẻ hoặc nhấn <strong>Enter</strong> để lật từ • <strong>Space</strong> gắn sao
                       </span>
                     )}
                   </button>
@@ -1194,18 +1223,26 @@ export function LearnClient({
                   <button
                     type="button"
                     onClick={() => recordAnswerOutcome(activeCard, false, true)}
+                    title="Không biết (Phím ←)"
                     className={`inline-flex items-center gap-2 rounded-full border px-6 py-3 text-sm font-bold transition hover:border-amber-400 ${controlBtn}`}
                   >
                     <X className="h-4 w-4 text-amber-500" aria-hidden="true" />
                     <span>Không biết</span>
+                    <kbd className="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70 sm:inline">
+                      ←
+                    </kbd>
                   </button>
                   <button
                     type="button"
                     onClick={() => recordAnswerOutcome(activeCard, true, true)}
+                    title="Đã biết (Phím →)"
                     className={`inline-flex items-center gap-2 rounded-full border px-6 py-3 text-sm font-bold transition hover:border-emerald-400 ${controlBtn}`}
                   >
                     <Check className="h-4 w-4 text-emerald-500" aria-hidden="true" />
                     <span>Đã biết</span>
+                    <kbd className="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70 sm:inline">
+                      →
+                    </kbd>
                   </button>
                 </div>
               </div>

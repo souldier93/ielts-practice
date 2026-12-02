@@ -699,7 +699,7 @@ export function FlashcardsClient({
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, [showModeMenu]);
 
-  // Keyboard shortcuts (Space to flip, ArrowLeft/1 for Đang học, ArrowRight/2 for Đã biết)
+  // Keyboard shortcuts: Enter = lật thẻ, Space = đánh dấu sao, ArrowLeft/1 = Không biết, ArrowRight/2 = Đã biết
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -716,9 +716,13 @@ export function FlashcardsClient({
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.code === 'Space') {
+      if (e.key === 'Enter') {
+        if (tag === 'A') return;
         e.preventDefault();
         if (activeCard) setIsFlipped((f) => !f);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        if (activeCard) toggleStar(activeCard);
       } else if (e.key === 'ArrowLeft' || e.key === '1') {
         e.preventDefault();
         if (trackProgress) {
@@ -748,6 +752,7 @@ export function FlashcardsClient({
     handleUndo,
     showModeMenu,
     showOptionsModal,
+    toggleStar,
     trackProgress,
   ]);
 
@@ -1171,18 +1176,39 @@ export function FlashcardsClient({
                   </button>
 
                   <div
-                    className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
+                    className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-xs font-semibold ${
                       darkStudyTheme
                         ? 'bg-indigo-300/85 text-slate-950'
                         : 'border-t border-slate-100 bg-teal-50 text-teal-950'
                     }`}
                   >
-                    <span>Phím tắt:</span>
-                    <span>Nhấn</span>
-                    <kbd className="rounded border border-slate-400 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-slate-900">
-                      Phím cách
-                    </kbd>
-                    <span>hoặc nhấp vào thẻ để lật</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        Enter
+                      </kbd>
+                      <span>Lật từ</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        Space
+                      </kbd>
+                      <span>Đánh dấu sao</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        ←
+                      </kbd>
+                      <span>{trackProgress ? 'Không biết' : 'Thẻ trước'}</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        →
+                      </kbd>
+                      <span>{trackProgress ? 'Đã biết' : 'Thẻ sau'}</span>
+                    </span>
                   </div>
                 </div>
 
@@ -1315,13 +1341,39 @@ export function FlashcardsClient({
                   </button>
 
                   <div
-                    className={`flex flex-wrap items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold ${
+                    className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-xs font-semibold ${
                       darkStudyTheme
                         ? 'bg-emerald-300/85 text-slate-950'
                         : 'border-t border-slate-100 bg-emerald-50 text-emerald-950'
                     }`}
                   >
-                    <span>Mặt sau — Nhấn Phím cách để lật lại hoặc chọn ✕ / ✓ bên dưới</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        Enter
+                      </kbd>
+                      <span>Lật lại</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        Space
+                      </kbd>
+                      <span>Đánh dấu sao</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        ←
+                      </kbd>
+                      <span>{trackProgress ? 'Không biết' : 'Thẻ trước'}</span>
+                    </span>
+                    <span className="opacity-45">•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="rounded border border-slate-400 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-900">
+                        →
+                      </kbd>
+                      <span>{trackProgress ? 'Đã biết' : 'Thẻ sau'}</span>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1384,8 +1436,8 @@ export function FlashcardsClient({
                     <button
                       type="button"
                       onClick={() => handleMarkCard('learning')}
-                      aria-label="Đánh dấu Đang học"
-                      title="Đang học (Phím ← hoặc 1)"
+                      aria-label="Đánh dấu Không biết"
+                      title="Không biết (Phím ←)"
                       className={`inline-flex h-12 w-16 items-center justify-center rounded-full border text-amber-500 transition hover:border-amber-500 ${controlBtn}`}
                     >
                       <X className="h-6 w-6" aria-hidden="true" />
@@ -1394,7 +1446,7 @@ export function FlashcardsClient({
                       type="button"
                       onClick={() => handleMarkCard('known')}
                       aria-label="Đánh dấu Đã biết"
-                      title="Đã biết (Phím → hoặc 2)"
+                      title="Đã biết (Phím →)"
                       className={`inline-flex h-12 w-16 items-center justify-center rounded-full border text-emerald-500 transition hover:border-emerald-500 ${controlBtn}`}
                     >
                       <Check className="h-6 w-6" aria-hidden="true" />
