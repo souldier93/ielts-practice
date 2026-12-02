@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
   Brain,
   Check,
   ChevronDown,
@@ -20,6 +21,7 @@ import {
   Trash2,
   Undo2,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -100,6 +102,7 @@ export function FlashcardsClient({
   const [starredOnly, setStarredOnly] = useState(initialStarredFlag);
   const [shuffled, setShuffled] = useState(initialResume.shuffled);
   const [soundEffects, setSoundEffects] = useState(true);
+  const [autoSpeak, setAutoSpeak] = useState(false);
   const [frontLang, setFrontLang] = useState<'en' | 'vi'>(initialResume.frontLang);
   const [darkStudyTheme, setDarkStudyTheme] = useState(true);
   const [reviewOnlyLearning, setReviewOnlyLearning] = useState(
@@ -428,13 +431,20 @@ export function FlashcardsClient({
     (card: VocabCardWithProgress) => {
       hasUserActedRef.current = true;
       const nextStar = !card.is_starred;
+      playVocabSound(nextStar ? 'star' : 'unstar', soundEffects);
       setCards((prev) =>
         prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
       );
       persistProgress(card.id, { is_starred: nextStar });
     },
-    [persistProgress]
+    [persistProgress, soundEffects]
   );
+
+  const handleFlipCard = useCallback(() => {
+    hasUserActedRef.current = true;
+    playVocabSound('flip', soundEffects);
+    setIsFlipped((f) => !f);
+  }, [soundEffects]);
 
   const handleDeleteActiveCard = useCallback(async () => {
     if (!effectiveCanEdit || !activeCard || deletingCardId) return;
@@ -720,7 +730,7 @@ export function FlashcardsClient({
       if (e.key === 'Enter') {
         if (tag === 'A') return;
         e.preventDefault();
-        if (activeCard) setIsFlipped((f) => !f);
+        if (activeCard) handleFlipCard();
       } else if (e.code === 'Space') {
         e.preventDefault();
         if (activeCard) toggleStar(activeCard);
@@ -748,6 +758,7 @@ export function FlashcardsClient({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeCard,
+    handleFlipCard,
     handleMarkCard,
     handlePrevNext,
     handleUndo,
@@ -756,6 +767,58 @@ export function FlashcardsClient({
     toggleStar,
     trackProgress,
   ]);
+
+  // Hydrate persisted auto-speak preference after mount
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        if (window.localStorage.getItem('ielts_vocab_auto_speak_v1') === '1') {
+          setAutoSpeak(true);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  // Auto-pronounce English word when advancing to a new card (if Auto-Speak is enabled)
+  useEffect(() => {
+    if (
+      !autoSpeak ||
+      !hasUserActedRef.current ||
+      isCompleted ||
+      !activeCard ||
+      frontLang !== 'en'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      speakVocabText(activeCard.term, 'en-US');
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [activeCard, autoSpeak, currentIndex, frontLang, isCompleted]);
+
+  // Play celebratory chime when finishing a Flashcards pass
+  const prevCompletedRef = useRef(isCompleted);
+  useEffect(() => {
+    if (
+      !prevCompletedRef.current &&
+      isCompleted &&
+      hasUserActedRef.current &&
+      soundEffects
+    ) {
+      const timer = window.setTimeout(() => {
+        playVocabSound(
+          learningCount === 0 ? 'deck_complete' : 'round_complete',
+          true
+        );
+      }, 190);
+      prevCompletedRef.current = isCompleted;
+      return () => window.clearTimeout(timer);
+    }
+    prevCompletedRef.current = isCompleted;
+  }, [isCompleted, learningCount, soundEffects]);
 
   // Visual theme tokens (Quizlet Navy Dark OR IELTS Practice Crisp Light)
   const bgPage = darkStudyTheme
@@ -889,6 +952,74 @@ export function FlashcardsClient({
               <Brain className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
               Biến thuật ngữ thành câu hỏi
             </Link>
+
+            <button
+              type="button"
+              onClick={() => {
+                hasUserActedRef.current = true;
+                const next = !autoSpeak;
+                setAutoSpeak(next);
+                try {
+                  window.localStorage.setItem(
+                    'ielts_vocab_auto_speak_v1',
+                    next ? '1' : '0'
+                  );
+                } catch {}
+                if (next && activeCard) {
+                  speakVocabText(activeCard.term, 'en-US');
+                }
+              }}
+              aria-pressed={autoSpeak}
+              aria-label={
+                autoSpeak
+                  ? 'Tắt tự động đọc phát âm'
+                  : 'Bật tự động đọc phát âm tiếng Anh'
+              }
+              title={
+                autoSpeak
+                  ? 'Đang bật Tự động đọc từ (nhấn để tắt)'
+                  : 'Bật Tự động đọc phát âm tiếng Anh khi sang thẻ mới'
+              }
+              className={`rounded-xl border p-2 transition ${
+                autoSpeak
+                  ? 'border-teal-400 bg-teal-600/30 text-teal-200'
+                  : controlBtn
+              }`}
+            >
+              <AudioLines className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                hasUserActedRef.current = true;
+                const next = !soundEffects;
+                setSoundEffects(next);
+                if (next) playVocabSound('star', true);
+              }}
+              aria-pressed={soundEffects}
+              aria-label={
+                soundEffects
+                  ? 'Tắt hiệu ứng âm thanh'
+                  : 'Bật hiệu ứng âm thanh'
+              }
+              title={
+                soundEffects
+                  ? 'Hiệu ứng âm thanh đang bật (nhấn để tắt)'
+                  : 'Hiệu ứng âm thanh đang tắt (nhấn để bật)'
+              }
+              className={`rounded-xl border p-2 transition ${
+                soundEffects
+                  ? 'border-indigo-400 bg-indigo-600/30 text-indigo-200'
+                  : controlBtn
+              }`}
+            >
+              {soundEffects ? (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-4 w-4 opacity-70" aria-hidden="true" />
+              )}
+            </button>
 
             <FullscreenToggleButton
               className={`rounded-xl border p-2 transition ${controlBtn}`}
@@ -1146,7 +1277,7 @@ export function FlashcardsClient({
 
                   <button
                     type="button"
-                    onClick={() => setIsFlipped((f) => !f)}
+                    onClick={handleFlipCard}
                     aria-label="Lật thẻ ghi nhớ"
                     className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
                   >
@@ -1306,7 +1437,7 @@ export function FlashcardsClient({
                   <button
                     type="button"
                     tabIndex={isFlipped ? 0 : -1}
-                    onClick={() => setIsFlipped((f) => !f)}
+                    onClick={handleFlipCard}
                     aria-label="Lật lại mặt trước"
                     className="flex flex-1 flex-col items-center justify-center px-6 py-8 text-center focus:outline-none"
                   >

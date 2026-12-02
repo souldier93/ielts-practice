@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  AudioLines,
   Brain,
   Check,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   Sun,
   Trash2,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -40,6 +42,7 @@ import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
 import { FullscreenToggleButton } from '@/components/FullscreenToggleButton';
 import {
   buildMultipleChoiceOptions,
+  computeLearnProgressSegments,
   isWrittenVocabAnswerCorrect,
   pickAnswerLanguage,
   pickQuestionKind,
@@ -92,6 +95,7 @@ export function LearnClient({
 
   const [cards, setCards] = useState<VocabCardWithProgress[]>(initialCards);
   const [darkStudyTheme, setDarkStudyTheme] = useState(true);
+  const [autoSpeak, setAutoSpeak] = useState(false);
   const [options, setOptions] = useState<LearnOptions>(initialResume.options);
 
   // Draft state inside "Tùy chọn" modal before clicking "Lưu"
@@ -355,13 +359,20 @@ export function LearnClient({
     (card: VocabCardWithProgress) => {
       hasUserActedRef.current = true;
       const nextStar = !card.is_starred;
+      playVocabSound(nextStar ? 'star' : 'unstar', options.soundEffects);
       setCards((prev) =>
         prev.map((c) => (c.id === card.id ? { ...c, is_starred: nextStar } : c))
       );
       persistProgress(card.id, { is_starred: nextStar });
     },
-    [persistProgress]
+    [options.soundEffects, persistProgress]
   );
+
+  const toggleFlashcardReveal = useCallback(() => {
+    hasUserActedRef.current = true;
+    playVocabSound('flip', options.soundEffects);
+    setCardRevealed((r) => !r);
+  }, [options.soundEffects]);
 
   const handleDeleteActiveCard = useCallback(async () => {
     if (!effectiveCanEdit || !activeCard || deletingCardId) return;
@@ -816,7 +827,7 @@ export function LearnClient({
         if (e.key === 'Enter') {
           if (tag === 'A') return;
           e.preventDefault();
-          setCardRevealed((r) => !r);
+          toggleFlashcardReveal();
         } else if (e.key === 'ArrowLeft' && activeCard) {
           e.preventDefault();
           recordAnswerOutcome(activeCard, false, true);
@@ -848,19 +859,76 @@ export function LearnClient({
     showModeMenu,
     showOptionsModal,
     startNextRound,
+    toggleFlashcardReveal,
     toggleStar,
     totalPoolCount,
   ]);
 
-  // Segmented round progress indicator (6 visual segments like Screenshot 2)
-  const totalSegments = Math.min(
-    6,
-    Math.max(1, Math.ceil(totalPoolCount / Math.max(1, options.roundSize)))
+  // Hydrate persisted auto-speak preference after mount
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        if (window.localStorage.getItem('ielts_vocab_auto_speak_v1') === '1') {
+          setAutoSpeak(true);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
+  // Auto-pronounce English word when advancing to a new card (if Auto-Speak is enabled)
+  useEffect(() => {
+    if (
+      !autoSpeak ||
+      !hasUserActedRef.current ||
+      phase !== 'question' ||
+      !activeCard ||
+      answerLang !== 'vi'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      speakVocabText(activeCard.term, 'en-US');
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [activeCard, answerLang, autoSpeak, phase, stepIndex]);
+
+  // Play celebratory fanfare when finishing a 7-word round or mastering the whole deck
+  const prevPhaseRef = useRef(phase);
+  useEffect(() => {
+    if (
+      prevPhaseRef.current === 'question' &&
+      phase === 'checkpoint' &&
+      hasUserActedRef.current &&
+      options.soundEffects
+    ) {
+      const isAllMastered = totalPoolCount > 0 && masteredCount >= totalPoolCount;
+      const timer = window.setTimeout(() => {
+        playVocabSound(
+          isAllMastered ? 'deck_complete' : 'round_complete',
+          true
+        );
+      }, 190);
+      prevPhaseRef.current = phase;
+      return () => window.clearTimeout(timer);
+    }
+    prevPhaseRef.current = phase;
+  }, [masteredCount, options.soundEffects, phase, totalPoolCount]);
+
+  // Segmented round progress indicator: strictly 7 words (`options.roundSize`) per segment
+  const segmentedProgress = useMemo(
+    () =>
+      computeLearnProgressSegments(
+        masteredCount,
+        learningCount,
+        totalPoolCount,
+        options.roundSize,
+        6
+      ),
+    [learningCount, masteredCount, options.roundSize, totalPoolCount]
   );
-  const progressFraction =
-    totalPoolCount > 0 ? masteredCount / totalPoolCount : 0;
-  const reviewedFraction =
-    totalPoolCount > 0 ? (masteredCount + learningCount) / totalPoolCount : 0;
 
   const bgPage = darkStudyTheme
     ? 'bg-[#0a092d] text-slate-100'
@@ -989,7 +1057,85 @@ export function LearnClient({
             {options.starredOnly ? ' • Từ gắn sao' : ''}
           </p>
 
-          <div className="flex items-center gap-2 justify-self-end">
+          <div className="flex items-center gap-1.5 justify-self-end sm:gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                hasUserActedRef.current = true;
+                const next = !autoSpeak;
+                setAutoSpeak(next);
+                try {
+                  window.localStorage.setItem(
+                    'ielts_vocab_auto_speak_v1',
+                    next ? '1' : '0'
+                  );
+                } catch {}
+                if (next && activeCard) {
+                  speakVocabText(activeCard.term, 'en-US');
+                }
+              }}
+              aria-pressed={autoSpeak}
+              aria-label={
+                autoSpeak
+                  ? 'Tắt tự động đọc phát âm'
+                  : 'Bật tự động đọc phát âm tiếng Anh'
+              }
+              title={
+                autoSpeak
+                  ? 'Đang bật Tự động đọc từ (nhấn để tắt)'
+                  : 'Bật Tự động đọc phát âm tiếng Anh khi sang từ mới'
+              }
+              className={`rounded-xl border p-2 transition ${
+                autoSpeak
+                  ? 'border-teal-400 bg-teal-600/30 text-teal-200'
+                  : controlBtn
+              }`}
+            >
+              <AudioLines className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hasUserActedRef.current = true;
+                const nextSound = !options.soundEffects;
+                const nextOpts = { ...options, soundEffects: nextSound };
+                setOptions(nextOpts);
+                setDraftOptions((d) => ({ ...d, soundEffects: nextSound }));
+                if (nextSound) {
+                  playVocabSound('star', true);
+                }
+                saveLearnSnapshot({
+                  roundCardIds,
+                  stepIndex,
+                  roundNumber,
+                  phase,
+                  roundOutcomes,
+                  options: nextOpts,
+                });
+              }}
+              aria-pressed={options.soundEffects}
+              aria-label={
+                options.soundEffects
+                  ? 'Tắt hiệu ứng âm thanh'
+                  : 'Bật hiệu ứng âm thanh'
+              }
+              title={
+                options.soundEffects
+                  ? 'Hiệu ứng âm thanh đang bật (nhấn để tắt)'
+                  : 'Hiệu ứng âm thanh đang tắt (nhấn để bật)'
+              }
+              className={`rounded-xl border p-2 transition ${
+                options.soundEffects
+                  ? 'border-indigo-400 bg-indigo-600/30 text-indigo-200'
+                  : controlBtn
+              }`}
+            >
+              {options.soundEffects ? (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-4 w-4 opacity-70" aria-hidden="true" />
+              )}
+            </button>
             <FullscreenToggleButton
               className={`rounded-xl border p-2 transition ${controlBtn}`}
             />
@@ -1036,7 +1182,7 @@ export function LearnClient({
         )}
         {phase === 'question' && activeCard ? (
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center">
-            {/* Segmented Progress Bar with Mastered (green) + Learning (amber) + live % */}
+            {/* Segmented Progress Bar: strictly 7 words per segment */}
             <div className="mb-6 space-y-2">
               <div className="flex items-center gap-2">
                 <span
@@ -1048,55 +1194,47 @@ export function LearnClient({
                 <div
                   className="grid flex-1 gap-1.5"
                   style={{
-                    gridTemplateColumns: `repeat(${totalSegments}, minmax(0, 1fr))`,
+                    gridTemplateColumns: `repeat(${segmentedProgress.segments.length}, minmax(0, 1fr))`,
                   }}
                 >
-                  {Array.from({ length: totalSegments }).map((_, segIdx) => {
-                    const segStart = segIdx / totalSegments;
-                    const segEnd = (segIdx + 1) / totalSegments;
-                    const segSpan = segEnd - segStart;
-                    const masteredFillPct = Math.max(
-                      0,
-                      Math.min(100, ((progressFraction - segStart) / segSpan) * 100)
-                    );
-                    const totalFillPct = Math.max(
-                      masteredFillPct,
-                      Math.min(100, ((reviewedFraction - segStart) / segSpan) * 100)
-                    );
-                    const learningFillPct = Math.max(
-                      0,
-                      totalFillPct - masteredFillPct
-                    );
-
-                    return (
+                  {segmentedProgress.segments.map((seg) => (
+                    <div
+                      key={seg.index}
+                      title={`Ô ${seg.index + 1}: ${seg.masteredInSeg} đã biết${
+                        seg.learningInSeg > 0
+                          ? `, ${seg.learningInSeg} chưa nhớ`
+                          : ''
+                      } / ${seg.capacity} từ`}
+                      className={`flex h-2.5 overflow-hidden rounded-full ${
+                        darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
+                      }`}
+                    >
                       <div
-                        key={segIdx}
-                        className={`flex h-2.5 overflow-hidden rounded-full ${
-                          darkStudyTheme ? 'bg-slate-700' : 'bg-slate-200'
-                        }`}
-                      >
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${seg.masteredPct}%` }}
+                      />
+                      {seg.learningPct > 0 && (
                         <div
-                          className="h-full bg-emerald-500 transition-all duration-300"
-                          style={{ width: `${masteredFillPct}%` }}
+                          className="h-full bg-amber-400 transition-all duration-300"
+                          style={{ width: `${seg.learningPct}%` }}
                         />
-                        {learningFillPct > 0 && (
-                          <div
-                            className="h-full bg-amber-400 transition-all duration-300"
-                            style={{ width: `${learningFillPct}%` }}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                      )}
+                    </div>
+                  ))}
                 </div>
                 <span
+                  title={
+                    segmentedProgress.totalStages > 1
+                      ? `Mốc chặng ${segmentedProgress.stageIndex + 1}/${segmentedProgress.totalStages} (Tổng ${totalPoolCount} từ)`
+                      : `Tổng ${totalPoolCount} từ`
+                  }
                   className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold ${
                     darkStudyTheme
                       ? 'bg-slate-700 text-slate-200'
                       : 'bg-slate-200 text-slate-800'
                   }`}
                 >
-                  {totalPoolCount}
+                  {segmentedProgress.stageEndCount}
                 </span>
               </div>
 
@@ -1105,6 +1243,12 @@ export function LearnClient({
                   Tiến độ:{' '}
                   <strong className="text-emerald-400">{overallPercent}%</strong>{' '}
                   (Đã biết {masteredCount}/{totalPoolCount})
+                </span>
+                <span className="opacity-70">
+                  Mỗi ô {segmentedProgress.segmentSize} từ
+                  {segmentedProgress.totalStages > 1
+                    ? ` • Chặng ${segmentedProgress.stageIndex + 1}/${segmentedProgress.totalStages}`
+                    : ''}
                 </span>
                 {learningCount > 0 && (
                   <span className="text-amber-400">
@@ -1171,7 +1315,7 @@ export function LearnClient({
 
                   <button
                     type="button"
-                    onClick={() => setCardRevealed((r) => !r)}
+                    onClick={toggleFlashcardReveal}
                     className="flex flex-1 flex-col items-center justify-center py-6 text-center focus:outline-none"
                   >
                     <span className="text-3xl font-bold sm:text-4xl">

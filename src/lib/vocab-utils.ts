@@ -420,3 +420,110 @@ export function slugifyDeckTitle(title: string): string {
   const suffix = Math.random().toString(36).slice(2, 7);
   return `${base || 'bo-tu-vung'}-${suffix}`;
 }
+
+export interface LearnProgressSegment {
+  /** Global 0-based segment index across the whole pool */
+  index: number;
+  /** Number of cards represented by this single segment (strictly `segmentSize`, or remainder on last segment) */
+  capacity: number;
+  masteredInSeg: number;
+  learningInSeg: number;
+  masteredPct: number;
+  learningPct: number;
+}
+
+export interface LearnSegmentedProgress {
+  segmentSize: number;
+  stageIndex: number;
+  totalStages: number;
+  stageStartCount: number;
+  stageEndCount: number;
+  segments: LearnProgressSegment[];
+}
+
+/**
+ * Splits Learn progress into segments where EACH segment represents strictly
+ * `segmentSize` words (default 7 — one round), paged cleanly into stages of
+ * `maxVisibleSegments` segments (default 6 segments = 42 words per stage) so
+ * large decks (e.g., 242 cards) stay crisp on mobile and Segment 1 fills to 100%
+ * after the first 7 words.
+ */
+export function computeLearnProgressSegments(
+  masteredCount: number,
+  learningCount: number,
+  totalPoolCount: number,
+  segmentSize = 7,
+  maxVisibleSegments = 6
+): LearnSegmentedProgress {
+  const safeTotal = Math.max(0, Math.floor(totalPoolCount));
+  const safeSegSize = Math.max(1, Math.floor(segmentSize));
+  const safeMaxVis = Math.max(1, Math.floor(maxVisibleSegments));
+  const safeMastered = Math.max(0, Math.min(safeTotal, Math.floor(masteredCount)));
+  const safeLearning = Math.max(
+    0,
+    Math.min(safeTotal - safeMastered, Math.floor(learningCount))
+  );
+
+  if (safeTotal === 0) {
+    return {
+      segmentSize: safeSegSize,
+      stageIndex: 0,
+      totalStages: 1,
+      stageStartCount: 0,
+      stageEndCount: 0,
+      segments: [
+        {
+          index: 0,
+          capacity: safeSegSize,
+          masteredInSeg: 0,
+          learningInSeg: 0,
+          masteredPct: 0,
+          learningPct: 0,
+        },
+      ],
+    };
+  }
+
+  const stageCapacity = safeMaxVis * safeSegSize;
+  const totalStages = Math.max(1, Math.ceil(safeTotal / stageCapacity));
+  const stageIndex = Math.min(
+    totalStages - 1,
+    Math.floor(safeMastered / stageCapacity)
+  );
+  const stageStartCount = stageIndex * stageCapacity;
+  const stageEndCount = Math.min(safeTotal, stageStartCount + stageCapacity);
+  const wordsInStage = stageEndCount - stageStartCount;
+  const segCountInStage = Math.max(1, Math.ceil(wordsInStage / safeSegSize));
+  const reviewedTotal = safeMastered + safeLearning;
+
+  const segments: LearnProgressSegment[] = [];
+  for (let i = 0; i < segCountInStage; i++) {
+    const segStart = stageStartCount + i * safeSegSize;
+    const segEnd = Math.min(stageEndCount, segStart + safeSegSize);
+    const capacity = Math.max(1, segEnd - segStart);
+    const masteredInSeg = Math.max(0, Math.min(capacity, safeMastered - segStart));
+    const reviewedInSeg = Math.max(
+      masteredInSeg,
+      Math.min(capacity, reviewedTotal - segStart)
+    );
+    const learningInSeg = Math.max(0, reviewedInSeg - masteredInSeg);
+
+    segments.push({
+      index: stageIndex * safeMaxVis + i,
+      capacity,
+      masteredInSeg,
+      learningInSeg,
+      masteredPct: (masteredInSeg / capacity) * 100,
+      learningPct: (learningInSeg / capacity) * 100,
+    });
+  }
+
+  return {
+    segmentSize: safeSegSize,
+    stageIndex,
+    totalStages,
+    stageStartCount,
+    stageEndCount,
+    segments,
+  };
+}

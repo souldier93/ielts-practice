@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCardHint,
   buildMultipleChoiceOptions,
+  computeLearnProgressSegments,
   exportVocabToCsv,
   isWrittenVocabAnswerCorrect,
   parseVocabImportText,
@@ -170,5 +171,35 @@ describe('selectNextLearnRound & buildMultipleChoiceOptions', () => {
       partOfSpeech: '',
       ipa: '',
     });
+  });
+
+  it('fills each Learn progress bar segment strictly with 7 words per segment', () => {
+    // 242 cards, 4 mastered + 3 learning = 7 words -> Segment 1 is 100% full (4/7 green + 3/7 yellow)
+    const stage1 = computeLearnProgressSegments(4, 3, 242, 7, 6);
+    expect(stage1.totalStages).toBe(6);
+    expect(stage1.stageIndex).toBe(0);
+    expect(stage1.stageEndCount).toBe(42);
+    expect(stage1.segments).toHaveLength(6);
+    expect(stage1.segments[0].capacity).toBe(7);
+    expect(stage1.segments[0].masteredInSeg).toBe(4);
+    expect(stage1.segments[0].learningInSeg).toBe(3);
+    expect(
+      Math.round(stage1.segments[0].masteredPct + stage1.segments[0].learningPct)
+    ).toBe(100);
+    expect(stage1.segments[1].masteredInSeg).toBe(0);
+
+    // After finishing stage 1 (42 mastered), advances to stage 2 (42..84)
+    const stage2 = computeLearnProgressSegments(42, 2, 242, 7, 6);
+    expect(stage2.stageIndex).toBe(1);
+    expect(stage2.stageStartCount).toBe(42);
+    expect(stage2.stageEndCount).toBe(84);
+    expect(stage2.segments[0].learningInSeg).toBe(2);
+
+    // Final stage when fully mastered (242/242) shows all remaining segments 100% mastered
+    const finalStage = computeLearnProgressSegments(242, 0, 242, 7, 6);
+    expect(finalStage.stageIndex).toBe(5);
+    expect(finalStage.stageEndCount).toBe(242);
+    expect(finalStage.segments.map((s) => s.capacity)).toEqual([7, 7, 7, 7, 4]);
+    expect(finalStage.segments.every((s) => s.masteredPct === 100)).toBe(true);
   });
 });

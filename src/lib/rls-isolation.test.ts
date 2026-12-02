@@ -41,6 +41,12 @@ describe('Supabase RLS Multi-Account Isolation (Database & Storage)', () => {
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
       return;
     }
+    const isLocalSupabase =
+      /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(SUPABASE_URL);
+    if (!isLocalSupabase && process.env.RUN_CLOUD_RLS_TEST !== '1') {
+      // Never create synthetic test accounts against a remote/production Supabase Cloud project
+      return;
+    }
     const health = await fetch(`${SUPABASE_URL}/rest/v1/`, {
       headers: { apikey: SUPABASE_ANON_KEY },
     }).catch(() => null);
