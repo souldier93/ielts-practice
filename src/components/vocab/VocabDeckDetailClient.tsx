@@ -100,6 +100,7 @@ export function VocabDeckDetailClient({
   );
   const [actionError, setActionError] = useState('');
   const [busyAction, setBusyAction] = useState('');
+  const [reloadingAfterAdd, setReloadingAfterAdd] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [enrichProgress, setEnrichProgress] = useState<{
     done: number;
@@ -805,6 +806,53 @@ export function VocabDeckDetailClient({
         </div>
       </section>
 
+      {/* Live Auto-Enrichment / Reloading Banner */}
+      {effectiveCanEdit && (enriching || reloadingAfterAdd) && (
+        <section
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/90 via-white to-teal-50/80 p-4 shadow-xs animate-pop-in"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-sm font-bold text-indigo-950">
+              <Loader2
+                className="h-4 w-4 shrink-0 animate-spin text-indigo-700"
+                aria-hidden="true"
+              />
+              <span>
+                {reloadingAfterAdd
+                  ? 'Đang tải danh sách thẻ từ vừa thêm...'
+                  : 'Đang tự động bổ sung loại từ, phiên âm IPA và câu ví dụ ngữ cảnh...'}
+              </span>
+            </div>
+            {!reloadingAfterAdd && (
+              <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-indigo-800 ring-1 ring-indigo-200">
+                {cards.length - missingEnrichCount}/{cards.length} thẻ đã đầy đủ
+              </span>
+            )}
+          </div>
+          <div className="relative mt-2.5 h-2 w-full overflow-hidden rounded-full bg-indigo-100">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-indigo-600 to-teal-600 transition-all duration-500"
+              style={{
+                width: `${
+                  cards.length > 0
+                    ? Math.max(
+                        8,
+                        Math.round(
+                          ((cards.length - missingEnrichCount) / cards.length) *
+                            100
+                        )
+                      )
+                    : 15
+                }%`,
+              }}
+            />
+            <div className="animate-shimmer-bar pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/55 to-transparent" />
+          </div>
+        </section>
+      )}
+
       {/* Word List Toolbar: Search, Filter, Shuffle & Bulk Delete */}
       <section className="space-y-4">
         {actionError && (
@@ -1092,11 +1140,16 @@ export function VocabDeckDetailClient({
                         <p className="text-base font-bold text-slate-900">
                           {card.term}
                         </p>
-                        {partOfSpeech && (
+                        {partOfSpeech ? (
                           <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200/80">
                             {partOfSpeech}
                           </span>
-                        )}
+                        ) : enriching ? (
+                          <span
+                            aria-hidden="true"
+                            className="skeleton-shimmer inline-block h-4 w-9 rounded-md"
+                          />
+                        ) : null}
                         {(card.flashcard_status === 'known' ||
                           card.learn_status === 'mastered') && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800 ring-1 ring-emerald-200">
@@ -1112,24 +1165,34 @@ export function VocabDeckDetailClient({
                             </span>
                           )}
                       </div>
-                      {ipa && (
+                      {ipa ? (
                         <p className="mt-0.5 font-mono text-xs text-slate-500">
                           {ipa}
                         </p>
-                      )}
+                      ) : enriching ? (
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-shimmer mt-1.5 h-3.5 w-24 rounded-md"
+                        />
+                      ) : null}
                     </div>
                     <div className="sm:col-span-7">
                       <p className="text-sm font-medium text-slate-800">
                         {card.definition}
                       </p>
-                      {card.example && (
+                      {card.example ? (
                         <p className="mt-1.5 text-xs italic leading-relaxed text-slate-600">
                           <span className="not-italic font-semibold text-teal-800">
                             Ví dụ:{' '}
                           </span>
                           “{card.example}”
                         </p>
-                      )}
+                      ) : enriching ? (
+                        <div
+                          aria-hidden="true"
+                          className="skeleton-shimmer mt-2 h-3.5 w-4/5 rounded-md"
+                        />
+                      ) : null}
                     </div>
                   </div>
 
@@ -1207,6 +1270,7 @@ export function VocabDeckDetailClient({
           onCancel={() => setShowAddModal(false)}
           onSuccess={() => {
             setShowAddModal(false);
+            setReloadingAfterAdd(true);
             router.refresh();
             // Force reload fresh cards immediately
             window.location.reload();

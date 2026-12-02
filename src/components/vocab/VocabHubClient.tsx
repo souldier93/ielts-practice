@@ -101,6 +101,13 @@ export function VocabHubClient({
     Record<string, boolean>
   >({});
   const [bulkDeletingDecks, setBulkDeletingDecks] = useState(false);
+  const [addingDeckBanner, setAddingDeckBanner] = useState<{
+    label: string;
+    skeletonCount: number;
+  } | null>(null);
+  const [recentlyAddedDeckIds, setRecentlyAddedDeckIds] = useState<string[]>(
+    []
+  );
   const [hubError, setHubError] = useState('');
 
   const readStoresForDecks = useCallback(
@@ -995,7 +1002,43 @@ export function VocabHubClient({
             </div>
           )}
 
-          {userDecks.length === 0 ? (
+          {addingDeckBanner && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="space-y-3 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/90 via-white to-teal-50/80 p-4 shadow-xs animate-pop-in"
+            >
+              <div className="flex items-center gap-2.5 text-sm font-bold text-indigo-950">
+                <Loader2
+                  className="h-4 w-4 shrink-0 animate-spin text-indigo-700"
+                  aria-hidden="true"
+                />
+                <span>{addingDeckBanner.label}</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-indigo-100">
+                <div className="animate-shimmer-bar h-full w-1/3 rounded-full bg-gradient-to-r from-indigo-500 via-teal-500 to-indigo-600" />
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {Array.from({
+                  length: Math.min(2, Math.max(1, addingDeckBanner.skeletonCount)),
+                }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-indigo-100 bg-white/90 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="skeleton-shimmer h-5 w-24 rounded-full" />
+                      <div className="skeleton-shimmer h-5 w-16 rounded-full" />
+                    </div>
+                    <div className="skeleton-shimmer h-5 w-3/4 rounded-md" />
+                    <div className="skeleton-shimmer h-2 w-full rounded-full" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {userDecks.length === 0 && !addingDeckBanner ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-7 text-center">
               <p className="text-sm text-slate-600">
                 Bạn chưa tạo bộ từ vựng cá nhân nào. Nhấn nút{' '}
@@ -1049,6 +1092,7 @@ export function VocabHubClient({
                       : null
                   }
                   busy={busyDeckId === deck.id || bulkDeletingDecks}
+                  isJustAdded={recentlyAddedDeckIds.includes(deck.id)}
                   selectMode={selectDeleteDecksMode}
                   selected={Boolean(selectedDeckIds[deck.id])}
                   onToggleSelect={(checked) =>
@@ -1089,11 +1133,20 @@ export function VocabHubClient({
           folders={folders}
           defaultFolderId={activeFolder ? activeFolder.id : null}
           onCancel={() => setShowCreateModal(false)}
-          onSuccess={({ deckSlug }) => {
+          onSuccess={({ deckSlug, addedCount }) => {
             setShowCreateModal(false);
+            setAddingDeckBanner({
+              label: deckSlug
+                ? `Đã tạo học phần (${addedCount} từ) — đang mở trang học...`
+                : `Đang cập nhật học phần mới (${addedCount} từ) vào kho...`,
+              skeletonCount: 1,
+            });
             if (deckSlug) {
               router.push(`/vocab/${deckSlug}`);
             } else {
+              void refreshFromServer().finally(() => {
+                setAddingDeckBanner(null);
+              });
               router.refresh();
             }
           }}
@@ -1109,8 +1162,24 @@ export function VocabHubClient({
           bridgeWaiting={bridgeWaiting}
           bridgeProgress={bridgeProgress}
           onClose={handleCloseQuizletModal}
-          onImported={() => {
-            void refreshFromServer();
+          onImported={(importRes) => {
+            const createdCount = importRes.created.length;
+            if (createdCount > 0) {
+              const newIds = importRes.created.map((c) => c.id);
+              setRecentlyAddedDeckIds(newIds);
+              setAddingDeckBanner({
+                label: `Đang đồng bộ ${createdCount} học phần mới (${importRes.summary.totalCardsCreated} từ) vào kho của bạn...`,
+                skeletonCount: createdCount,
+              });
+              window.setTimeout(() => {
+                setRecentlyAddedDeckIds((prev) =>
+                  prev.filter((id) => !newIds.includes(id))
+                );
+              }, 8000);
+            }
+            void refreshFromServer().finally(() => {
+              setAddingDeckBanner(null);
+            });
             router.refresh();
           }}
         />
@@ -1366,6 +1435,7 @@ function DeckSummaryCard({
   folders = [],
   folderName = null,
   busy = false,
+  isJustAdded = false,
   selectMode = false,
   selected = false,
   onToggleSelect,
@@ -1376,6 +1446,7 @@ function DeckSummaryCard({
   folders?: VocabFolder[];
   folderName?: string | null;
   busy?: boolean;
+  isJustAdded?: boolean;
   selectMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (checked: boolean) => void;
@@ -1402,6 +1473,8 @@ function DeckSummaryCard({
       className={`card-interactive animate-fade-up flex flex-col justify-between rounded-2xl border p-5 shadow-xs transition ${
         selected
           ? 'border-rose-400 bg-rose-50/30 ring-1 ring-rose-200'
+          : isJustAdded
+          ? 'border-emerald-400 bg-emerald-50/20 ring-2 ring-emerald-200/80'
           : 'border-slate-200 bg-white hover:border-teal-300'
       }`}
     >
@@ -1421,6 +1494,12 @@ function DeckSummaryCard({
               <BookMarked className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
               {deck.cardCount} thuật ngữ
             </span>
+            {isJustAdded && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-300 animate-badge-bump">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                Vừa thêm
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {folderName && (

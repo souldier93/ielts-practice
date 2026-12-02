@@ -257,7 +257,31 @@ export function QuizletQuickImportModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-6"
     >
-      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl animate-modal-in">
+      <div className="relative flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl animate-modal-in">
+        {/* In-modal Saving / Enriching Loading Overlay */}
+        {submitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-white/92 px-6 text-center backdrop-blur-xs animate-pop-in"
+          >
+            <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 shadow-xs">
+              <Loader2 className="h-7 w-7 animate-spin" aria-hidden="true" />
+            </span>
+            <div className="max-w-md space-y-1.5">
+              <p className="text-base font-extrabold text-slate-900">
+                Đang lưu {selectedDecks.length} học phần ({selectedTotalCards} thuật ngữ)...
+              </p>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Hệ thống đang tạo bộ từ vựng trong tài khoản và chuẩn bị tự động bổ sung loại từ <code className="font-semibold text-indigo-700">(n)/(v)/(adj)</code>, phiên âm IPA và câu ví dụ ngữ cảnh.
+              </p>
+            </div>
+            <div className="h-2 w-full max-w-xs overflow-hidden rounded-full bg-indigo-100">
+              <div className="animate-shimmer-bar h-full w-2/5 rounded-full bg-gradient-to-r from-indigo-500 via-teal-500 to-indigo-600" />
+            </div>
+          </div>
+        )}
+
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div className="flex items-start gap-2.5">
