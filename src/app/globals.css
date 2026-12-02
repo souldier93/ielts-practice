@@ -29,6 +29,18 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans-vi), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   line-height: 1.6;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Fullscreen / PWA standalone polish */
+:fullscreen {
+  background-color: var(--background);
+}
+
+@media (display-mode: standalone) {
+  header.sticky {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+  }
 }
 
 /* Accessible visible keyboard focus ring */

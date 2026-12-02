@@ -23,13 +23,30 @@ export const metadata: Metadata = {
   },
   description:
     'Nền tảng luyện thi IELTS Academic toàn diện 4 kỹ năng Listening, Speaking, Reading và Writing, lưu tiến độ đồng bộ giữa điện thoại và máy tính.',
+  applicationName: 'IELTS Practice',
+  appleWebApp: {
+    capable: true,
+    title: 'IELTS Practice',
+    statusBarStyle: 'default',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [
+      { url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
+    ],
+  },
 };
 
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  InteractiveWidget: 'resizes-content',
-} as Viewport;
+  viewportFit: 'cover',
+  themeColor: '#0f766e',
+  interactiveWidget: 'resizes-content',
+};
 
 export default function RootLayout({
   children,

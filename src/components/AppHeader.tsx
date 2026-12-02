@@ -8,6 +8,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { ALL_SKILLS, SKILL_META } from '@/lib/data';
+import { FullscreenToggleButton } from './FullscreenToggleButton';
 
 interface AppHeaderProps {
   userEmail?: string | null;
@@ -100,6 +101,7 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
         </div>
 
         <div className="flex items-center gap-2">
+          <FullscreenToggleButton />
           {userEmail ? (
             <>
               <Link

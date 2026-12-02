@@ -37,6 +37,7 @@ import {
   writeFlashcardSession,
 } from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
+import { FullscreenToggleButton } from '@/components/FullscreenToggleButton';
 import {
   buildCardHint,
   shuffleArray,
@@ -888,6 +889,10 @@ export function FlashcardsClient({
               <Brain className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
               Biến thuật ngữ thành câu hỏi
             </Link>
+
+            <FullscreenToggleButton
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            />
 
             <button
               type="button"

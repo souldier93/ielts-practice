@@ -22,6 +22,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { SaveStatusBadge } from '@/components/SaveStatusBadge';
+import { FullscreenToggleButton } from '@/components/FullscreenToggleButton';
 import { WritingChart } from '@/components/WritingChart';
 import { countWords } from '@/lib/grading';
 import {
@@ -480,6 +481,7 @@ export function MockExamRoom({
                 <Pause className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
+            <FullscreenToggleButton className="rounded-xl border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-100" />
           </div>
 
           {/* Right: Save Status & Next/Submit Action */}

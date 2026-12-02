@@ -37,6 +37,7 @@ import {
   type LearnRoundOutcome,
 } from '@/lib/vocab-session';
 import { playVocabSound, speakVocabText } from '@/lib/vocab-speech';
+import { FullscreenToggleButton } from '@/components/FullscreenToggleButton';
 import {
   buildMultipleChoiceOptions,
   isWrittenVocabAnswerCorrect,
@@ -989,6 +990,9 @@ export function LearnClient({
           </p>
 
           <div className="flex items-center gap-2 justify-self-end">
+            <FullscreenToggleButton
+              className={`rounded-xl border p-2 transition ${controlBtn}`}
+            />
             <button
               type="button"
               onClick={() => setDarkStudyTheme((d) => !d)}
