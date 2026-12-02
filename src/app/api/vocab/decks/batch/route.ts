@@ -134,7 +134,7 @@ export async function POST(request: NextRequest) {
       .from('vocab_decks')
       .insert({
         user_id: user.id,
-        folder_id: resolvedFolderId,
+        ...(resolvedFolderId ? { folder_id: resolvedFolderId } : {}),
         slug: slugifyDeckTitle(sanitized.title),
         title: sanitized.title,
         description,
