@@ -33,9 +33,11 @@ async function PracticeContent({
     notFound();
   }
 
-  // Non-sample lessons require signing in so progress is saved to account
-  if (!user && !exercise.is_sample) {
-    redirect(`/auth/login?next=/practice/${skill}/${slug}`);
+  // All practice exercises require signing in
+  if (!user) {
+    redirect(
+      `/auth/login?next=${encodeURIComponent(`/practice/${skill}/${slug}`)}&reason=auth_required`
+    );
   }
 
   const activeAttempt = user

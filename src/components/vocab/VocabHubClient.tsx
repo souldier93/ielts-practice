@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   BookMarked,
   Brain,
+  CheckCircle2,
   CheckSquare,
   Folder,
   FolderInput,
@@ -15,7 +17,9 @@ import {
   Layers,
   Loader2,
   Pencil,
+  Pin,
   Plus,
+  Search,
   Sparkles,
   Star,
   Trash2,
@@ -42,9 +46,18 @@ import {
   syncLocalVocabProgressToServer,
   type LocalDeckProgressStore,
 } from '@/lib/vocab-session';
+import {
+  getDeckCompletionState,
+  sortVocabDecks,
+} from '@/lib/vocab-utils';
 import { QuizletQuickImportModal } from './QuizletQuickImportModal';
 import { VocabImportForm } from './VocabImportForm';
-import type { VocabDeckSummary, VocabFolder } from '@/lib/vocab-types';
+import type {
+  VocabDeckSortOption,
+  VocabDeckStatusFilter,
+  VocabDeckSummary,
+  VocabFolder,
+} from '@/lib/vocab-types';
 
 interface VocabHubClientProps {
   decks: VocabDeckSummary[];
@@ -70,6 +83,9 @@ export function VocabHubClient({
   const [deckList, setDeckList] = useState<VocabDeckSummary[]>(decks);
   const [folders, setFolders] = useState<VocabFolder[]>(initialFolders);
   const [activeFolderId, setActiveFolderId] = useState<string>('all');
+  const [deckSearch, setDeckSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<VocabDeckStatusFilter>('all');
+  const [sortBy, setSortBy] = useState<VocabDeckSortOption>('pinned_recent');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showQuizletModal, setShowQuizletModal] = useState(false);
   const [bridgeWaiting, setBridgeWaiting] = useState(false);
@@ -361,6 +377,29 @@ export function VocabHubClient({
     }
   }, []);
 
+  // Hydrate persisted sort preference after mount
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      try {
+        const saved = window.localStorage.getItem('ielts_vocab_sort_v1');
+        if (
+          saved === 'pinned_recent' ||
+          saved === 'title_asc' ||
+          saved === 'title_desc' ||
+          saved === 'completed_bottom' ||
+          saved === 'progress_desc' ||
+          saved === 'progress_asc' ||
+          saved === 'cards_desc'
+        ) {
+          setSortBy(saved);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
   // Close folder modals on Escape
   useEffect(() => {
     if (!folderModal && !assignFolder) return;
@@ -400,13 +439,58 @@ export function VocabHubClient({
     }
   }
 
-  const filteredUserDecks = userDecks.filter((d) => {
+  const folderFilteredUserDecks = userDecks.filter((d) => {
     if (effectiveFolderFilter === 'all') return true;
     if (effectiveFolderFilter === 'unassigned') {
       return !d.folder_id || !folders.some((f) => f.id === d.folder_id);
     }
     return d.folder_id === effectiveFolderFilter;
   });
+
+  const pinnedUserCount = folderFilteredUserDecks.filter((d) =>
+    Boolean(d.isPinned)
+  ).length;
+  const completedUserCount = folderFilteredUserDecks.filter(
+    (d) => getDeckCompletionState(d).isCompleted
+  ).length;
+  const inProgressUserCount = folderFilteredUserDecks.filter(
+    (d) => getDeckCompletionState(d).status === 'in_progress'
+  ).length;
+  const notStartedUserCount = folderFilteredUserDecks.filter(
+    (d) => getDeckCompletionState(d).status === 'not_started'
+  ).length;
+
+  const trimmedDeckQuery = deckSearch.trim().toLowerCase();
+  const filteredUserDecks = sortVocabDecks(
+    folderFilteredUserDecks.filter((d) => {
+      const st = getDeckCompletionState(d);
+      if (statusFilter === 'pinned' && !d.isPinned) return false;
+      if (statusFilter === 'completed' && !st.isCompleted) return false;
+      if (statusFilter === 'in_progress' && st.status !== 'in_progress') {
+        return false;
+      }
+      if (statusFilter === 'not_started' && st.status !== 'not_started') {
+        return false;
+      }
+      if (!trimmedDeckQuery) return true;
+      return (
+        d.title.toLowerCase().includes(trimmedDeckQuery) ||
+        d.description.toLowerCase().includes(trimmedDeckQuery)
+      );
+    }),
+    sortBy
+  );
+
+  const sortedSystemDecks = sortVocabDecks(
+    systemDecks.filter((d) => {
+      if (!trimmedDeckQuery) return true;
+      return (
+        d.title.toLowerCase().includes(trimmedDeckQuery) ||
+        d.description.toLowerCase().includes(trimmedDeckQuery)
+      );
+    }),
+    sortBy
+  );
 
   const folderNameById = new Map(folders.map((f) => [f.id, f.name]));
 
@@ -556,6 +640,110 @@ export function VocabHubClient({
       }
     } catch {
       setHubError('Lỗi kết nối khi xóa thư mục.');
+    }
+  }
+
+  async function handleTogglePinDeck(deck: VocabDeckSummary) {
+    if (!effectiveLoggedIn || busyDeckId) return;
+    const nextPinned = !Boolean(deck.isPinned);
+    const prevPinned = Boolean(deck.isPinned);
+    const prevPinnedAt = deck.pinnedAt ?? null;
+    const nowIso = new Date().toISOString();
+
+    setHubError('');
+    setDeckList((prev) =>
+      prev.map((d) =>
+        d.id === deck.id
+          ? { ...d, isPinned: nextPinned, pinnedAt: nextPinned ? nowIso : null }
+          : d
+      )
+    );
+
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}/preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPinned: nextPinned }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setDeckList((prev) =>
+          prev.map((d) =>
+            d.id === deck.id
+              ? { ...d, isPinned: prevPinned, pinnedAt: prevPinnedAt }
+              : d
+          )
+        );
+        setHubError(payload?.error || 'Không thể cập nhật trạng thái ghim.');
+      }
+    } catch {
+      setDeckList((prev) =>
+        prev.map((d) =>
+          d.id === deck.id
+            ? { ...d, isPinned: prevPinned, pinnedAt: prevPinnedAt }
+            : d
+        )
+      );
+      setHubError('Lỗi kết nối khi lưu trạng thái ghim học phần.');
+    }
+  }
+
+  async function handleToggleCompleteDeck(deck: VocabDeckSummary) {
+    if (!effectiveLoggedIn || busyDeckId) return;
+    const nextCompleted = !Boolean(deck.isCompletedManual);
+    const prevCompleted = Boolean(deck.isCompletedManual);
+    const prevCompletedAt = deck.completedAt ?? null;
+    const nowIso = new Date().toISOString();
+
+    setHubError('');
+    setDeckList((prev) =>
+      prev.map((d) =>
+        d.id === deck.id
+          ? {
+              ...d,
+              isCompletedManual: nextCompleted,
+              completedAt: nextCompleted ? nowIso : null,
+            }
+          : d
+      )
+    );
+
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}/preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isCompleted: nextCompleted }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        setDeckList((prev) =>
+          prev.map((d) =>
+            d.id === deck.id
+              ? {
+                  ...d,
+                  isCompletedManual: prevCompleted,
+                  completedAt: prevCompletedAt,
+                }
+              : d
+          )
+        );
+        setHubError(
+          payload?.error || 'Không thể cập nhật trạng thái hoàn thành.'
+        );
+      }
+    } catch {
+      setDeckList((prev) =>
+        prev.map((d) =>
+          d.id === deck.id
+            ? {
+                ...d,
+                isCompletedManual: prevCompleted,
+                completedAt: prevCompletedAt,
+              }
+            : d
+        )
+      );
+      setHubError('Lỗi kết nối khi đánh dấu hoàn thành học phần.');
     }
   }
 
@@ -952,6 +1140,87 @@ export function VocabHubClient({
             </div>
           )}
 
+          {/* Search, Status Filter & Sort Bar */}
+          {userDecks.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['all', `Tất cả (${folderFilteredUserDecks.length})`],
+                    ['pinned', `Đã ghim (${pinnedUserCount})`],
+                    ['in_progress', `Đang học (${inProgressUserCount})`],
+                    ['not_started', `Chưa học (${notStartedUserCount})`],
+                    ['completed', `Đã xong (${completedUserCount})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setStatusFilter(key)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                      statusFilter === key
+                        ? key === 'completed'
+                          ? 'bg-emerald-700 text-white'
+                          : key === 'pinned'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="relative flex-1 sm:w-52">
+                  <label htmlFor="vocab-hub-search" className="sr-only">
+                    Tìm kiếm học phần
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="vocab-hub-search"
+                    type="search"
+                    value={deckSearch}
+                    onChange={(e) => setDeckSearch(e.target.value)}
+                    placeholder="Tìm học phần..."
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-3 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:bg-white"
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                  <ArrowUpDown
+                    className="h-3.5 w-3.5 shrink-0 text-teal-700"
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">Sắp xếp học phần</span>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => {
+                      const next = e.target.value as VocabDeckSortOption;
+                      setSortBy(next);
+                      try {
+                        window.localStorage.setItem('ielts_vocab_sort_v1', next);
+                      } catch {}
+                    }}
+                    className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none"
+                  >
+                    <option value="pinned_recent">Ghim lên đầu • Mới cập nhật</option>
+                    <option value="title_asc">Tên A → Z (01 → 99)</option>
+                    <option value="title_desc">Tên Z → A</option>
+                    <option value="completed_bottom">Chưa xong trước → Đã xong cuối</option>
+                    <option value="progress_desc">Tiến trình cao → thấp</option>
+                    <option value="progress_asc">Tiến trình thấp → cao</option>
+                    <option value="cards_desc">Nhiều thuật ngữ nhất</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+
           {selectDeleteDecksMode && filteredUserDecks.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3">
               <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-rose-950">
@@ -1049,11 +1318,25 @@ export function VocabHubClient({
           ) : filteredUserDecks.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-7 text-center space-y-3">
               <p className="text-sm text-slate-600">
-                {activeFolder
+                {trimmedDeckQuery || statusFilter !== 'all'
+                  ? 'Không tìm thấy học phần nào khớp với bộ lọc hoặc từ khóa tìm kiếm hiện tại.'
+                  : activeFolder
                   ? `Thư mục "${activeFolder.name}" chưa có học phần nào.`
                   : 'Tất cả học phần cá nhân của bạn đều đã được xếp vào thư mục.'}
               </p>
-              {activeFolder && (
+              {(trimmedDeckQuery || statusFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeckSearch('');
+                    setStatusFilter('all');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  Xóa bộ lọc tìm kiếm
+                </button>
+              )}
+              {activeFolder && !trimmedDeckQuery && statusFilter === 'all' && (
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1104,6 +1387,8 @@ export function VocabHubClient({
                   onMoveFolder={(nextId) =>
                     void handleMoveDeckFolder(deck.id, nextId)
                   }
+                  onTogglePin={() => void handleTogglePinDeck(deck)}
+                  onToggleComplete={() => void handleToggleCompleteDeck(deck)}
                   onDeleteDeck={() => void handleDeleteDeck(deck)}
                 />
               ))}
@@ -1118,11 +1403,24 @@ export function VocabHubClient({
           id="system-decks-heading"
           className="text-lg font-bold text-slate-900 sm:text-xl"
         >
-          Bộ từ IELTS Academic có sẵn ({systemDecks.length})
+          Bộ từ IELTS Academic có sẵn ({sortedSystemDecks.length})
         </h2>
         <div className="grid gap-4 md:grid-cols-2">
-          {systemDecks.map((deck) => (
-            <DeckSummaryCard key={deck.id} deck={deck} />
+          {sortedSystemDecks.map((deck) => (
+            <DeckSummaryCard
+              key={deck.id}
+              deck={deck}
+              onTogglePin={
+                effectiveLoggedIn
+                  ? () => void handleTogglePinDeck(deck)
+                  : undefined
+              }
+              onToggleComplete={
+                effectiveLoggedIn
+                  ? () => void handleToggleCompleteDeck(deck)
+                  : undefined
+              }
+            />
           ))}
         </div>
       </section>
@@ -1440,6 +1738,8 @@ function DeckSummaryCard({
   selected = false,
   onToggleSelect,
   onMoveFolder,
+  onTogglePin,
+  onToggleComplete,
   onDeleteDeck,
 }: {
   deck: VocabDeckSummary;
@@ -1451,15 +1751,20 @@ function DeckSummaryCard({
   selected?: boolean;
   onToggleSelect?: (checked: boolean) => void;
   onMoveFolder?: (nextFolderId: string | null) => void;
+  onTogglePin?: () => void;
+  onToggleComplete?: () => void;
   onDeleteDeck?: () => void;
 }) {
-  const learnedCount =
-    deck.learnedCount ?? Math.max(deck.masteredCount, deck.knownCount);
-  const learningCount = deck.learningCount ?? 0;
-  const masteryPct =
-    deck.cardCount > 0
-      ? Math.round((learnedCount / deck.cardCount) * 100)
-      : 0;
+  const completion = getDeckCompletionState(deck);
+  const {
+    learnedCount,
+    learningCount,
+    masteryPct,
+    isAutoCompleted,
+    isManualCompleted,
+    isCompleted,
+    status,
+  } = completion;
   const learningPct =
     deck.cardCount > 0
       ? Math.min(
@@ -1473,14 +1778,18 @@ function DeckSummaryCard({
       className={`card-interactive animate-fade-up flex flex-col justify-between rounded-2xl border p-5 shadow-xs transition ${
         selected
           ? 'border-rose-400 bg-rose-50/30 ring-1 ring-rose-200'
+          : isCompleted
+          ? 'border-emerald-300 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/45 ring-1 ring-emerald-200/80'
           : isJustAdded
           ? 'border-emerald-400 bg-emerald-50/20 ring-2 ring-emerald-200/80'
+          : deck.isPinned
+          ? 'border-amber-300 bg-gradient-to-br from-amber-50/45 via-white to-white ring-1 ring-amber-200/70'
           : 'border-slate-200 bg-white hover:border-teal-300'
       }`}
     >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {!deck.is_system && selectMode && onToggleSelect && (
               <input
                 type="checkbox"
@@ -1494,6 +1803,22 @@ function DeckSummaryCard({
               <BookMarked className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
               {deck.cardCount} thuật ngữ
             </span>
+            {deck.isPinned && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-900 ring-1 ring-amber-300">
+                <Pin className="h-3 w-3 fill-amber-600 text-amber-700" aria-hidden="true" />
+                Đã ghim
+              </span>
+            )}
+            {isCompleted ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-300">
+                <CheckCircle2 className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                {isAutoCompleted ? 'Hoàn thành 100%' : 'Đã học xong'}
+              </span>
+            ) : status === 'in_progress' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800 ring-1 ring-indigo-200">
+                Đang học
+              </span>
+            ) : null}
             {isJustAdded && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-300 animate-badge-bump">
                 <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -1514,9 +1839,70 @@ function DeckSummaryCard({
                 {deck.starredCount} sao
               </span>
             )}
-            <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
-              {deck.is_system ? 'Bộ mẫu IELTS' : 'Của tôi'}
-            </span>
+            {onTogglePin && (
+              <button
+                type="button"
+                onClick={onTogglePin}
+                disabled={busy}
+                aria-pressed={Boolean(deck.isPinned)}
+                title={deck.isPinned ? 'Bỏ ghim học phần' : 'Ghim lên đầu danh sách'}
+                aria-label={
+                  deck.isPinned
+                    ? `Bỏ ghim học phần ${deck.title}`
+                    : `Ghim học phần ${deck.title}`
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold transition disabled:opacity-50 ${
+                  deck.isPinned
+                    ? 'border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                }`}
+              >
+                <Pin
+                  className={`h-3.5 w-3.5 ${
+                    deck.isPinned ? 'fill-amber-600 text-amber-700' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {deck.isPinned ? 'Bỏ ghim' : 'Ghim'}
+                </span>
+              </button>
+            )}
+            {onToggleComplete && (
+              <button
+                type="button"
+                onClick={onToggleComplete}
+                disabled={busy || (isAutoCompleted && !isManualCompleted)}
+                aria-pressed={isCompleted}
+                title={
+                  isAutoCompleted && !isManualCompleted
+                    ? 'Học phần đã tự động hoàn thành khi đạt 100%'
+                    : isManualCompleted
+                    ? 'Bỏ đánh dấu đã học xong'
+                    : 'Đánh dấu học phần này đã học xong'
+                }
+                aria-label={
+                  isCompleted
+                    ? `Học phần ${deck.title} đã hoàn thành`
+                    : `Đánh dấu đã học xong ${deck.title}`
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold transition disabled:opacity-75 ${
+                  isCompleted
+                    ? 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800'
+                }`}
+              >
+                <CheckCircle2
+                  className={`h-3.5 w-3.5 ${
+                    isCompleted ? 'text-emerald-700' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {isCompleted ? 'Đã xong' : 'Xong'}
+                </span>
+              </button>
+            )}
             {!deck.is_system && onDeleteDeck && (
               <button
                 type="button"
@@ -1538,7 +1924,13 @@ function DeckSummaryCard({
         </div>
 
         <Link href={`/vocab/${deck.slug}`} className="group mt-3 block">
-          <h3 className="text-lg font-bold text-slate-900 group-hover:text-teal-800">
+          <h3
+            className={`text-lg font-bold transition ${
+              isCompleted
+                ? 'text-emerald-950 group-hover:text-emerald-700'
+                : 'text-slate-900 group-hover:text-teal-800'
+            }`}
+          >
             {deck.title}
           </h3>
           {deck.description && (
@@ -1553,19 +1945,33 @@ function DeckSummaryCard({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-600">
             <span>
               Tiến trình Học:{' '}
-              <strong className="text-emerald-700">{masteryPct}%</strong>
+              <strong
+                className={
+                  isCompleted ? 'text-emerald-700' : 'text-teal-700'
+                }
+              >
+                {isCompleted && masteryPct < 100
+                  ? `${masteryPct}% • Đã đánh dấu xong`
+                  : `${masteryPct}%`}
+              </strong>
             </span>
             <span>
               Đã biết {learnedCount}/{deck.cardCount}
               {learningCount > 0 ? ` • Đang học ${learningCount}` : ''}
             </span>
           </div>
-          <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={`mt-1.5 flex h-2 w-full overflow-hidden rounded-full ${
+              isCompleted ? 'bg-emerald-100' : 'bg-slate-100'
+            }`}
+          >
             <div
-              className="h-full bg-emerald-600 transition-all duration-300"
-              style={{ width: `${masteryPct}%` }}
+              className={`h-full transition-all duration-300 ${
+                isCompleted ? 'bg-emerald-500' : 'bg-emerald-600'
+              }`}
+              style={{ width: `${isCompleted ? Math.max(masteryPct, 100) : masteryPct}%` }}
             />
-            {learningPct > 0 && (
+            {!isCompleted && learningPct > 0 && (
               <div
                 className="h-full bg-amber-400 transition-all duration-300"
                 style={{ width: `${learningPct}%` }}

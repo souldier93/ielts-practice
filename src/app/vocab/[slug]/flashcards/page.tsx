@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { FlashcardsClient } from '@/components/vocab/FlashcardsClient';
 import { getCurrentUser } from '@/lib/data';
@@ -18,7 +18,17 @@ async function FlashcardsContent({
     getCurrentUser(),
   ]);
 
-  const data = await getVocabDeckWithCards(slug, user?.id ?? null);
+  if (!user) {
+    const nextTarget =
+      query.starred === '1'
+        ? `/vocab/${slug}/flashcards?starred=1`
+        : `/vocab/${slug}/flashcards`;
+    redirect(
+      `/auth/login?next=${encodeURIComponent(nextTarget)}&reason=auth_required`
+    );
+  }
+
+  const data = await getVocabDeckWithCards(slug, user.id);
   if (!data) {
     notFound();
   }
@@ -28,8 +38,8 @@ async function FlashcardsContent({
       deck={data.deck}
       initialCards={data.cards}
       initialStarredOnly={query.starred === '1'}
-      isLoggedIn={Boolean(user)}
-      userId={user?.id ?? null}
+      isLoggedIn={true}
+      userId={user.id}
     />
   );
 }

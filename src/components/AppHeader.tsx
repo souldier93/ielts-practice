@@ -37,11 +37,11 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
             </span>
           </Link>
 
-          <nav
-            aria-label="Điều hướng kỹ năng"
-            className="ml-4 hidden items-center gap-1 lg:flex"
-          >
-            {userEmail && (
+          {userEmail && (
+            <nav
+              aria-label="Điều hướng kỹ năng"
+              className="ml-4 hidden items-center gap-1 lg:flex"
+            >
               <Link
                 href="/dashboard"
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950"
@@ -49,46 +49,44 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
                 <LayoutDashboard className="h-4 w-4 text-teal-700" aria-hidden="true" />
                 Tổng quan
               </Link>
-            )}
-            {ALL_SKILLS.map((skill) => {
-              const isCurrent = activeSkill === skill;
-              return (
-                <Link
-                  key={skill}
-                  href={`/skills/${skill}`}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                    isCurrent
-                      ? 'bg-teal-50 text-teal-800 ring-1 ring-teal-200'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-                  }`}
-                >
-                  {SKILL_META[skill].label}
-                </Link>
-              );
-            })}
-            <Link
-              href="/mock-tests"
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
-                activeSkill === 'mock-tests'
-                  ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-              }`}
-            >
-              <FileCheck2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-              Giải đề
-            </Link>
-            <Link
-              href="/vocab"
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
-                activeSkill === 'vocab'
-                  ? 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-              }`}
-            >
-              <Layers className="h-4 w-4 text-indigo-600" aria-hidden="true" />
-              Từ vựng
-            </Link>
-            {userEmail && (
+              {ALL_SKILLS.map((skill) => {
+                const isCurrent = activeSkill === skill;
+                return (
+                  <Link
+                    key={skill}
+                    href={`/skills/${skill}`}
+                    className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                      isCurrent
+                        ? 'bg-teal-50 text-teal-800 ring-1 ring-teal-200'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+                    }`}
+                  >
+                    {SKILL_META[skill].label}
+                  </Link>
+                );
+              })}
+              <Link
+                href="/mock-tests"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                  activeSkill === 'mock-tests'
+                    ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+                }`}
+              >
+                <FileCheck2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                Giải đề
+              </Link>
+              <Link
+                href="/vocab"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${
+                  activeSkill === 'vocab'
+                    ? 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+                }`}
+              >
+                <Layers className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+                Từ vựng
+              </Link>
               <Link
                 href="/history"
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950"
@@ -96,8 +94,8 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
                 <History className="h-4 w-4 text-slate-500" aria-hidden="true" />
                 Lịch sử
               </Link>
-            )}
-          </nav>
+            </nav>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -146,55 +144,55 @@ export function AppHeader({ userEmail, activeSkill }: AppHeaderProps) {
       </div>
 
       {/* Compact mobile skill strip */}
-      <nav
-        aria-label="Kỹ năng trên điện thoại"
-        className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 bg-slate-50/80 px-4 py-2 lg:hidden"
-      >
-        {ALL_SKILLS.map((skill) => {
-          const isCurrent = activeSkill === skill;
-          return (
-            <Link
-              key={skill}
-              href={`/skills/${skill}`}
-              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                isCurrent
-                  ? 'bg-teal-700 text-white'
-                  : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              {SKILL_META[skill].label}
-            </Link>
-          );
-        })}
-        <Link
-          href="/mock-tests"
-          className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
-            activeSkill === 'mock-tests'
-              ? 'bg-emerald-700 text-white'
-              : 'bg-white text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-50'
-          }`}
+      {userEmail && (
+        <nav
+          aria-label="Kỹ năng trên điện thoại"
+          className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 bg-slate-50/80 px-4 py-2 lg:hidden"
         >
-          Giải đề
-        </Link>
-        <Link
-          href="/vocab"
-          className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
-            activeSkill === 'vocab'
-              ? 'bg-indigo-700 text-white'
-              : 'bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-50'
-          }`}
-        >
-          Từ vựng
-        </Link>
-        {userEmail && (
+          {ALL_SKILLS.map((skill) => {
+            const isCurrent = activeSkill === skill;
+            return (
+              <Link
+                key={skill}
+                href={`/skills/${skill}`}
+                className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  isCurrent
+                    ? 'bg-teal-700 text-white'
+                    : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {SKILL_META[skill].label}
+              </Link>
+            );
+          })}
+          <Link
+            href="/mock-tests"
+            className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+              activeSkill === 'mock-tests'
+                ? 'bg-emerald-700 text-white'
+                : 'bg-white text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-50'
+            }`}
+          >
+            Giải đề
+          </Link>
+          <Link
+            href="/vocab"
+            className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+              activeSkill === 'vocab'
+                ? 'bg-indigo-700 text-white'
+                : 'bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-50'
+            }`}
+          >
+            Từ vựng
+          </Link>
           <Link
             href="/history"
             className="shrink-0 rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
           >
             Lịch sử
           </Link>
-        )}
-      </nav>
+        </nav>
+      )}
     </header>
   );
 }

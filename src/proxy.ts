@@ -32,21 +32,42 @@ export async function proxy(request: NextRequest) {
   });
 
   // Refresh session cookie if needed
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  let user = null;
+  try {
+    const { data } = await supabase.auth.getUser();
+    user = data.user;
+  } catch {
+    user = null;
+  }
 
   const pathname = request.nextUrl.pathname;
-  const isProtected =
+  const isProtectedApi = pathname.startsWith('/api/');
+  const isProtectedPage =
     pathname.startsWith('/dashboard') ||
     pathname.startsWith('/history') ||
-    pathname.startsWith('/attempts');
+    pathname.startsWith('/attempts') ||
+    pathname.startsWith('/vocab') ||
+    pathname.startsWith('/skills') ||
+    pathname.startsWith('/practice') ||
+    pathname.startsWith('/mock-tests');
 
-  if (isProtected && !user) {
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = '/auth/login';
-    loginUrl.searchParams.set('next', pathname);
-    return NextResponse.redirect(loginUrl);
+  if (!user) {
+    if (isProtectedApi) {
+      return NextResponse.json(
+        { error: 'Vui lòng đăng nhập để sử dụng tính năng này.' },
+        { status: 401 }
+      );
+    }
+
+    if (isProtectedPage) {
+      const loginUrl = request.nextUrl.clone();
+      const targetPath = `${pathname}${request.nextUrl.search}`;
+      loginUrl.pathname = '/auth/login';
+      loginUrl.search = '';
+      loginUrl.searchParams.set('next', targetPath);
+      loginUrl.searchParams.set('reason', 'auth_required');
+      return NextResponse.redirect(loginUrl);
+    }
   }
 
   return supabaseResponse;
@@ -54,6 +75,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|audio/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|wav|mp3)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|manifest\\.webmanifest|icons/|audio/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|wav|mp3)$).*)',
   ],
 };

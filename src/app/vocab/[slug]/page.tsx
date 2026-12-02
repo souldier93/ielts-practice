@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { VocabDeckDetailClient } from '@/components/vocab/VocabDeckDetailClient';
@@ -16,30 +16,34 @@ async function VocabDeckDetailContent({
 }) {
   const { slug } = await params;
   const user = await getCurrentUser();
+  if (!user) {
+    redirect(
+      `/auth/login?next=${encodeURIComponent(`/vocab/${slug}`)}&reason=auth_required`
+    );
+  }
+
   const [data, folders] = await Promise.all([
-    getVocabDeckWithCards(slug, user?.id ?? null),
-    getVocabFoldersForUser(user?.id ?? null),
+    getVocabDeckWithCards(slug, user.id),
+    getVocabFoldersForUser(user.id),
   ]);
 
   if (!data) {
     notFound();
   }
 
-  const canEdit = Boolean(
-    user && !data.deck.is_system && data.deck.user_id === user.id
-  );
+  const canEdit = Boolean(!data.deck.is_system && data.deck.user_id === user.id);
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">
-      <AppHeader userEmail={user?.email} activeSkill="vocab" />
+      <AppHeader userEmail={user.email} activeSkill="vocab" />
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
         <VocabDeckDetailClient
           deck={data.deck}
           initialCards={data.cards}
           initialFolders={folders}
           canEdit={canEdit}
-          isLoggedIn={Boolean(user)}
-          userId={user?.id ?? null}
+          isLoggedIn={true}
+          userId={user.id}
         />
       </main>
     </div>

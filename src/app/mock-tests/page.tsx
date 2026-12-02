@@ -1,5 +1,6 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import {
   ArrowRight,
   Award,
@@ -22,7 +23,10 @@ import { MOCK_SECTION_LABEL } from '@/lib/mock-tests/types';
 
 async function MockTestsHubContent() {
   const user = await getCurrentUser();
-  const attempts = user ? await getUserMockAttempts(user.id) : [];
+  if (!user) {
+    redirect('/auth/login?next=%2Fmock-tests&reason=auth_required');
+  }
+  const attempts = await getUserMockAttempts(user.id);
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">

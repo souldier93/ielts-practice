@@ -121,6 +121,27 @@ export async function getVocabDecksForUserWithStatus(
 
     const progressLoaded = !userId || !progressError;
 
+    type DeckPrefRow = {
+      deck_id: string;
+      is_pinned: boolean;
+      pinned_at: string | null;
+      is_completed: boolean;
+      completed_at: string | null;
+    };
+    const prefMap = new Map<string, DeckPrefRow>();
+    if (userId && deckIds.length > 0) {
+      const { data: prefs } = await supabase
+        .from('vocab_deck_preferences')
+        .select('deck_id, is_pinned, pinned_at, is_completed, completed_at')
+        .eq('user_id', userId)
+        .in('deck_id', deckIds);
+      if (Array.isArray(prefs)) {
+        for (const p of prefs as DeckPrefRow[]) {
+          prefMap.set(p.deck_id, p);
+        }
+      }
+    }
+
     const statsMap = new Map<
       string,
       {
@@ -166,8 +187,13 @@ export async function getVocabDecksForUserWithStatus(
           learned: 0,
           learning: 0,
         };
+        const pref = prefMap.get(deck.id);
         return {
           ...deck,
+          isPinned: Boolean(pref?.is_pinned),
+          pinnedAt: pref?.pinned_at ?? null,
+          isCompletedManual: Boolean(pref?.is_completed),
+          completedAt: pref?.completed_at ?? null,
           cardCount: cardCountMap.get(deck.id) ?? 0,
           starredCount: s.starred,
           knownCount: s.known,
@@ -234,25 +260,44 @@ export async function getVocabDeckWithCards(
 
       if (deck) {
         const typedDeck = deck as VocabDeck;
-        const [{ data: cards }, { data: progress, error: progressError }] =
-          await Promise.all([
-            supabase
-              .from('vocab_cards')
-              .select('*')
-              .eq('deck_id', typedDeck.id)
-              .order('order_index', { ascending: true })
-              .order('created_at', { ascending: true }),
-            userId
-              ? supabase
-                  .from('vocab_card_progress')
-                  .select('*')
-                  .eq('user_id', userId)
-                  .eq('deck_id', typedDeck.id)
-              : Promise.resolve({ data: [], error: null }),
-          ]);
+        const [
+          { data: cards },
+          { data: progress, error: progressError },
+          { data: pref },
+        ] = await Promise.all([
+          supabase
+            .from('vocab_cards')
+            .select('*')
+            .eq('deck_id', typedDeck.id)
+            .order('order_index', { ascending: true })
+            .order('created_at', { ascending: true }),
+          userId
+            ? supabase
+                .from('vocab_card_progress')
+                .select('*')
+                .eq('user_id', userId)
+                .eq('deck_id', typedDeck.id)
+            : Promise.resolve({ data: [], error: null }),
+          userId
+            ? supabase
+                .from('vocab_deck_preferences')
+                .select('is_pinned, pinned_at, is_completed, completed_at')
+                .eq('user_id', userId)
+                .eq('deck_id', typedDeck.id)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+
+        const enrichedDeck: VocabDeck = {
+          ...typedDeck,
+          isPinned: Boolean(pref?.is_pinned),
+          pinnedAt: pref?.pinned_at ?? null,
+          isCompletedManual: Boolean(pref?.is_completed),
+          completedAt: pref?.completed_at ?? null,
+        };
 
         return {
-          deck: typedDeck,
+          deck: enrichedDeck,
           cards: mergeCardsWithProgress(
             (cards as VocabCard[]) ?? [],
             progressError ? [] : ((progress as VocabCardProgress[]) ?? [])

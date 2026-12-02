@@ -4,6 +4,8 @@ import type {
   LearnQuestionKind,
   ParsedVocabRow,
   VocabCardWithProgress,
+  VocabDeckSortOption,
+  VocabDeckSummary,
 } from './vocab-types';
 
 export const DEFAULT_LEARN_OPTIONS: LearnOptions = {
@@ -526,4 +528,124 @@ export function computeLearnProgressSegments(
     stageEndCount,
     segments,
   };
+}
+
+export interface DeckCompletionState {
+  learnedCount: number;
+  learningCount: number;
+  masteryPct: number;
+  isAutoCompleted: boolean;
+  isManualCompleted: boolean;
+  isCompleted: boolean;
+  status: 'completed' | 'in_progress' | 'not_started';
+}
+
+/**
+ * Determines whether a study set is completed (automatically at 100% progress
+ * or via manual user completion toggle), in progress, or not yet started.
+ */
+export function getDeckCompletionState(
+  deck: VocabDeckSummary
+): DeckCompletionState {
+  const learnedCount =
+    deck.learnedCount ?? Math.max(deck.masteredCount, deck.knownCount);
+  const learningCount = deck.learningCount ?? 0;
+  const masteryPct =
+    deck.cardCount > 0
+      ? Math.min(100, Math.round((learnedCount / deck.cardCount) * 100))
+      : 0;
+  const isAutoCompleted = deck.cardCount > 0 && learnedCount >= deck.cardCount;
+  const isManualCompleted = Boolean(deck.isCompletedManual);
+  const isCompleted = isAutoCompleted || isManualCompleted;
+
+  const status: DeckCompletionState['status'] = isCompleted
+    ? 'completed'
+    : learnedCount > 0 || learningCount > 0
+      ? 'in_progress'
+      : 'not_started';
+
+  return {
+    learnedCount,
+    learningCount,
+    masteryPct,
+    isAutoCompleted,
+    isManualCompleted,
+    isCompleted,
+    status,
+  };
+}
+
+/**
+ * Sorts study sets with pinned decks always floating to the top, followed by
+ * the user's selected sort strategy using natural Vietnamese numeric ordering.
+ */
+export function sortVocabDecks(
+  decks: VocabDeckSummary[],
+  sortBy: VocabDeckSortOption
+): VocabDeckSummary[] {
+  const copy = [...decks];
+  const compareTitles = (a: VocabDeckSummary, b: VocabDeckSummary) =>
+    a.title.localeCompare(b.title, 'vi', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+
+  const getTimestamp = (iso?: string | null) => {
+    if (!iso) return 0;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  return copy.sort((a, b) => {
+    // 1. Pinned decks always appear first
+    const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+    if (pinDiff !== 0) return pinDiff;
+
+    // When both are pinned in default mode, show most recently pinned first
+    if (sortBy === 'pinned_recent' && a.isPinned && b.isPinned) {
+      const pinTimeDiff = getTimestamp(b.pinnedAt) - getTimestamp(a.pinnedAt);
+      if (pinTimeDiff !== 0) return pinTimeDiff;
+    }
+
+    const stateA = getDeckCompletionState(a);
+    const stateB = getDeckCompletionState(b);
+
+    switch (sortBy) {
+      case 'title_asc':
+        return compareTitles(a, b);
+      case 'title_desc':
+        return compareTitles(b, a);
+      case 'progress_desc': {
+        const pDiff = stateB.masteryPct - stateA.masteryPct;
+        if (pDiff !== 0) return pDiff;
+        return compareTitles(a, b);
+      }
+      case 'progress_asc': {
+        const pDiff = stateA.masteryPct - stateB.masteryPct;
+        if (pDiff !== 0) return pDiff;
+        return compareTitles(a, b);
+      }
+      case 'cards_desc': {
+        const cDiff = b.cardCount - a.cardCount;
+        if (cDiff !== 0) return cDiff;
+        return compareTitles(a, b);
+      }
+      case 'completed_bottom': {
+        const doneDiff =
+          Number(stateA.isCompleted) - Number(stateB.isCompleted);
+        if (doneDiff !== 0) return doneDiff;
+        return (
+          getTimestamp(b.updated_at) - getTimestamp(a.updated_at) ||
+          compareTitles(a, b)
+        );
+      }
+      case 'pinned_recent':
+      default: {
+        const updDiff =
+          getTimestamp(b.updated_at) - getTimestamp(a.updated_at);
+        if (updDiff !== 0) return updDiff;
+        return compareTitles(a, b);
+      }
+    }
+  });
 }

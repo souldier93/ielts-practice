@@ -20,6 +20,10 @@ export interface VocabDeck {
   source_lang: string;
   target_lang: string;
   is_system: boolean;
+  isPinned?: boolean;
+  pinnedAt?: string | null;
+  isCompletedManual?: boolean;
+  completedAt?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -62,6 +66,22 @@ export interface VocabDeckSummary extends VocabDeck {
   learnedCount?: number;
   learningCount?: number;
 }
+
+export type VocabDeckSortOption =
+  | 'pinned_recent'
+  | 'title_asc'
+  | 'title_desc'
+  | 'completed_bottom'
+  | 'progress_desc'
+  | 'progress_asc'
+  | 'cards_desc';
+
+export type VocabDeckStatusFilter =
+  | 'all'
+  | 'pinned'
+  | 'in_progress'
+  | 'not_started'
+  | 'completed';
 
 export interface LearnOptions {
   shuffle: boolean;

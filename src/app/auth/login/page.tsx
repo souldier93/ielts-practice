@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, Suspense, useState } from 'react';
-import { AlertCircle, BookOpen, Loader2 } from 'lucide-react';
+import { AlertCircle, BookOpen, Loader2, Lock } from 'lucide-react';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { syncLocalVocabProgressToServer } from '@/lib/vocab-session';
 
@@ -11,7 +11,11 @@ function LoginFormInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get('next') || '/dashboard';
+  const authReason = searchParams.get('reason') || '';
   const initialUrlError = searchParams.get('error') || '';
+  const showAuthRequiredNotice =
+    !initialUrlError &&
+    (authReason === 'auth_required' || Boolean(searchParams.get('next')));
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -47,7 +51,7 @@ function LoginFormInner() {
     const supabase = createSupabaseBrowserClient();
     if (!supabase) {
       setFormError(
-        'Chưa cấu hình biến môi trường Supabase (.env.local). Bạn vẫn có thể học thử bài mẫu ở trang chủ.'
+        'Chưa cấu hình biến môi trường Supabase (.env.local). Vui lòng kiểm tra cấu hình hệ thống.'
       );
       return;
     }
@@ -75,7 +79,10 @@ function LoginFormInner() {
         ]).catch(() => {});
       }
 
-      const safeTarget = nextPath.startsWith('/') ? nextPath : '/dashboard';
+      const safeTarget =
+        nextPath.startsWith('/') && !nextPath.startsWith('//')
+          ? nextPath
+          : '/dashboard';
       router.push(safeTarget);
       router.refresh();
     } finally {
@@ -90,9 +97,21 @@ function LoginFormInner() {
           Đăng nhập tài khoản
         </h1>
         <p className="mt-1.5 text-sm text-slate-600">
-          Tiếp tục bài luyện IELTS đang làm dở trên mọi thiết bị của bạn.
+          Đăng nhập để mở khóa toàn bộ tính năng luyện thi IELTS và học từ vựng trên mọi thiết bị.
         </p>
       </div>
+
+      {showAuthRequiredNotice && !formError && (
+        <div
+          role="status"
+          className="mb-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900"
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <span>
+            Vui lòng đăng nhập tài khoản để sử dụng các tính năng luyện thi và học từ vựng.
+          </span>
+        </div>
+      )}
 
       {formError && (
         <div
@@ -117,6 +136,9 @@ function LoginFormInner() {
             name="email"
             type="email"
             autoComplete="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             aria-invalid={Boolean(fieldErrors.email)}
@@ -182,7 +204,11 @@ function LoginFormInner() {
       <p className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-600">
         Chưa có tài khoản?{' '}
         <Link
-          href="/auth/register"
+          href={
+            searchParams.get('next')
+              ? `/auth/register?next=${encodeURIComponent(nextPath)}`
+              : '/auth/register'
+          }
           className="font-semibold text-teal-700 hover:text-teal-900 hover:underline"
         >
           Đăng ký miễn phí

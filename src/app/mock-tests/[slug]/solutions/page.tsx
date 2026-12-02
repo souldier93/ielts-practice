@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { MockSolutionsClient } from '@/components/mock-tests/MockSolutionsClient';
@@ -20,14 +20,22 @@ async function MockSolutionsContent({
     getCurrentUser(),
   ]);
 
+  if (!user) {
+    const nextTarget = query.attempt
+      ? `/mock-tests/${slug}/solutions?attempt=${encodeURIComponent(query.attempt)}`
+      : `/mock-tests/${slug}/solutions`;
+    redirect(
+      `/auth/login?next=${encodeURIComponent(nextTarget)}&reason=auth_required`
+    );
+  }
+
   const test = getMockTestBySlug(slug);
   if (!test) {
     notFound();
   }
 
   // Only load graded attempt if user owns it (RLS guarantees cross-account IDs return null)
-  const attempt =
-    query.attempt && user ? await getMockAttemptById(query.attempt) : null;
+  const attempt = query.attempt ? await getMockAttemptById(query.attempt) : null;
 
   const validAttempt =
     attempt && attempt.test_slug === test.slug && attempt.status === 'submitted'

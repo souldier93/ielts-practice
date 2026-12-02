@@ -19,33 +19,45 @@ const INLINE_ENRICH_MAX_CARDS = 15;
 
 export async function GET() {
   const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return NextResponse.json(
+      { error: 'Chưa cấu hình kết nối Supabase.' },
+      { status: 503 }
+    );
+  }
+
   let user: { id: string } | null = null;
   let authReachable = true;
 
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.auth.getUser();
-      if (error && (error.status === 0 || error.name === 'AuthRetryableFetchError')) {
-        authReachable = false;
-      } else {
-        user = data.user;
-      }
-    } catch {
+  try {
+    const { data, error } = await supabase.auth.getUser();
+    if (error && (error.status === 0 || error.name === 'AuthRetryableFetchError')) {
       authReachable = false;
+    } else {
+      user = data.user;
     }
+  } catch {
+    authReachable = false;
+  }
+
+  if (!user) {
+    return NextResponse.json(
+      { error: 'Vui lòng đăng nhập để sử dụng kho từ vựng.' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 
   const [{ decks, source, progressLoaded }, folders] = await Promise.all([
-    getVocabDecksForUserWithStatus(user?.id ?? null),
-    getVocabFoldersForUser(user?.id ?? null),
+    getVocabDecksForUserWithStatus(user.id),
+    getVocabFoldersForUser(user.id),
   ]);
 
   return NextResponse.json(
     {
       decks,
       folders,
-      authenticated: Boolean(user),
-      userId: user?.id ?? null,
+      authenticated: true,
+      userId: user.id,
       progressLoaded: authReachable && progressLoaded,
       source,
     },

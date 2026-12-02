@@ -15,6 +15,7 @@ import {
   Layers,
   Loader2,
   Pencil,
+  Pin,
   Search,
   Shuffle,
   Sparkles,
@@ -85,6 +86,10 @@ export function VocabDeckDetailClient({
   const [folders, setFolders] = useState<VocabFolder[]>(initialFolders);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(
     deck.folder_id ?? null
+  );
+  const [isPinned, setIsPinned] = useState<boolean>(Boolean(deck.isPinned));
+  const [isCompletedManual, setIsCompletedManual] = useState<boolean>(
+    Boolean(deck.isCompletedManual)
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
@@ -419,6 +424,52 @@ export function VocabDeckDetailClient({
     }
   }
 
+  async function handleTogglePin() {
+    if (!effectiveLoggedIn || busyAction) return;
+    const nextPinned = !isPinned;
+    setIsPinned(nextPinned);
+    setActionError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}/preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPinned: nextPinned }),
+      });
+      if (!res.ok) {
+        setIsPinned(!nextPinned);
+        const payload = await res.json().catch(() => null);
+        setActionError(payload?.error || 'Không thể cập nhật ghim học phần.');
+      }
+    } catch {
+      setIsPinned(!nextPinned);
+      setActionError('Lỗi kết nối khi ghim học phần.');
+    }
+  }
+
+  async function handleToggleComplete() {
+    if (!effectiveLoggedIn || busyAction) return;
+    const nextDone = !isCompletedManual;
+    setIsCompletedManual(nextDone);
+    setActionError('');
+    try {
+      const res = await fetch(`/api/vocab/decks/${deck.id}/preferences`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isCompleted: nextDone }),
+      });
+      if (!res.ok) {
+        setIsCompletedManual(!nextDone);
+        const payload = await res.json().catch(() => null);
+        setActionError(
+          payload?.error || 'Không thể cập nhật trạng thái hoàn thành.'
+        );
+      }
+    } catch {
+      setIsCompletedManual(!nextDone);
+      setActionError('Lỗi kết nối khi đánh dấu hoàn thành.');
+    }
+  }
+
   async function handleMoveFolder(nextFolderId: string | null) {
     if (!effectiveCanEdit || busyAction) return;
     setBusyAction('moving_folder');
@@ -575,13 +626,36 @@ export function VocabDeckDetailClient({
       </div>
 
       {/* Deck Overview Header */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-7">
+      <section
+        className={`rounded-2xl border p-5 shadow-xs transition sm:p-7 ${
+          (cards.length > 0 && knownCount >= cards.length) || isCompletedManual
+            ? 'border-emerald-300 bg-gradient-to-br from-emerald-50/75 via-white to-teal-50/40'
+            : isPinned
+            ? 'border-amber-300 bg-gradient-to-br from-amber-50/40 via-white to-white'
+            : 'border-slate-200 bg-white'
+        }`}
+      >
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">
                 {cards.length} thuật ngữ
               </span>
+              {isPinned && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900 ring-1 ring-amber-300">
+                  <Pin className="h-3 w-3 fill-amber-600 text-amber-700" aria-hidden="true" />
+                  Đã ghim
+                </span>
+              )}
+              {((cards.length > 0 && knownCount >= cards.length) ||
+                isCompletedManual) && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold text-emerald-800 ring-1 ring-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  {cards.length > 0 && knownCount >= cards.length
+                    ? 'Hoàn thành 100%'
+                    : 'Đã học xong'}
+                </span>
+              )}
               {starredCount > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900">
                   <Star className="h-3 w-3 fill-amber-500 text-amber-500" aria-hidden="true" />
@@ -634,6 +708,56 @@ export function VocabDeckDetailClient({
 
           {/* Management Buttons */}
           <div className="flex flex-wrap items-center gap-2">
+            {effectiveLoggedIn && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePin()}
+                  aria-pressed={isPinned}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition sm:text-sm ${
+                    isPinned
+                      ? 'border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                  }`}
+                >
+                  <Pin
+                    className={`h-4 w-4 ${
+                      isPinned ? 'fill-amber-600 text-amber-700' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{isPinned ? 'Bỏ ghim' : 'Ghim'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleComplete()}
+                  disabled={
+                    cards.length > 0 &&
+                    knownCount >= cards.length &&
+                    !isCompletedManual
+                  }
+                  aria-pressed={
+                    (cards.length > 0 && knownCount >= cards.length) ||
+                    isCompletedManual
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition disabled:opacity-75 sm:text-sm ${
+                    (cards.length > 0 && knownCount >= cards.length) ||
+                    isCompletedManual
+                      ? 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800'
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {(cards.length > 0 && knownCount >= cards.length) ||
+                    isCompletedManual
+                      ? 'Đã học xong'
+                      : 'Đánh dấu xong'}
+                  </span>
+                </button>
+              </>
+            )}
+
             {effectiveCanEdit && folders.length > 0 && (
               <label className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-900">
                 <Folder className="h-3.5 w-3.5 text-indigo-700" aria-hidden="true" />

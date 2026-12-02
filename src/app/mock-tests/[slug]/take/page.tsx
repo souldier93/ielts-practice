@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { MockExamRoom } from '@/components/mock-tests/MockExamRoom';
 import { getCurrentUser } from '@/lib/data';
@@ -24,9 +24,12 @@ async function TakeMockTestContent({
   }
 
   const user = await getCurrentUser();
-  const attempt = user
-    ? await getOrCreateInProgressMockAttempt(user.id, test.slug)
-    : null;
+  if (!user) {
+    redirect(
+      `/auth/login?next=${encodeURIComponent(`/mock-tests/${slug}/take`)}&reason=auth_required`
+    );
+  }
+  const attempt = await getOrCreateInProgressMockAttempt(user.id, test.slug);
 
   const initialSection: MockSection =
     attempt && attempt.current_section !== 'completed'

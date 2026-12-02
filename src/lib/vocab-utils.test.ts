@@ -4,12 +4,14 @@ import {
   buildMultipleChoiceOptions,
   computeLearnProgressSegments,
   exportVocabToCsv,
+  getDeckCompletionState,
   isWrittenVocabAnswerCorrect,
   parseVocabImportText,
   selectNextLearnRound,
+  sortVocabDecks,
   splitPartOfSpeechAndPhonetic,
 } from './vocab-utils';
-import type { VocabCardWithProgress } from './vocab-types';
+import type { VocabCardWithProgress, VocabDeckSummary } from './vocab-types';
 
 describe('parseVocabImportText', () => {
   it('parses tab-separated text (Quizlet/Excel format) including optional phonetic and example', () => {
@@ -201,5 +203,78 @@ describe('selectNextLearnRound & buildMultipleChoiceOptions', () => {
     expect(finalStage.stageEndCount).toBe(242);
     expect(finalStage.segments.map((s) => s.capacity)).toEqual([7, 7, 7, 7, 4]);
     expect(finalStage.segments.every((s) => s.masteredPct === 100)).toBe(true);
+  });
+
+  it('detects auto/manual deck completion and keeps pinned decks on top across sort modes', () => {
+    const baseDeck = (
+      overrides: Partial<VocabDeckSummary>
+    ): VocabDeckSummary => ({
+      id: 'd-base',
+      user_id: 'u1',
+      slug: 'slug',
+      title: 'Deck',
+      description: '',
+      source_lang: 'en',
+      target_lang: 'vi',
+      is_system: false,
+      cardCount: 20,
+      starredCount: 0,
+      knownCount: 0,
+      masteredCount: 0,
+      learnedCount: 0,
+      learningCount: 0,
+      updated_at: '2026-12-01T00:00:00Z',
+      ...overrides,
+    });
+
+    const dAutoDone = baseDeck({
+      id: 'd1',
+      title: '02. Giải phẫu',
+      cardCount: 10,
+      learnedCount: 10,
+      masteredCount: 10,
+    });
+    const dManualDone = baseDeck({
+      id: 'd2',
+      title: '10. Công nghệ',
+      cardCount: 30,
+      learnedCount: 5,
+      isCompletedManual: true,
+    });
+    const dPinned = baseDeck({
+      id: 'd3',
+      title: '03. Động vật',
+      cardCount: 50,
+      learnedCount: 10,
+      isPinned: true,
+      pinnedAt: '2026-12-02T01:00:00Z',
+    });
+    const dInProg = baseDeck({
+      id: 'd4',
+      title: '01. Sở thích',
+      cardCount: 40,
+      learnedCount: 20,
+    });
+
+    expect(getDeckCompletionState(dAutoDone).isAutoCompleted).toBe(true);
+    expect(getDeckCompletionState(dAutoDone).isCompleted).toBe(true);
+    expect(getDeckCompletionState(dManualDone).isAutoCompleted).toBe(false);
+    expect(getDeckCompletionState(dManualDone).isCompleted).toBe(true);
+    expect(getDeckCompletionState(dInProg).status).toBe('in_progress');
+
+    // Title A-Z keeps pinned first, then natural numeric order 01 -> 02 -> 10
+    const byTitle = sortVocabDecks(
+      [dManualDone, dAutoDone, dInProg, dPinned],
+      'title_asc'
+    );
+    expect(byTitle.map((d) => d.id)).toEqual(['d3', 'd4', 'd1', 'd2']);
+
+    // Completed-bottom keeps pinned first, then in-progress before completed decks
+    const byNotDone = sortVocabDecks(
+      [dAutoDone, dManualDone, dInProg, dPinned],
+      'completed_bottom'
+    );
+    expect(byNotDone[0].id).toBe('d3');
+    expect(byNotDone[1].id).toBe('d4');
   });
 });

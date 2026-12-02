@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { redirect } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import { VocabHubClient } from '@/components/vocab/VocabHubClient';
@@ -10,20 +11,24 @@ import {
 
 async function VocabHubContent() {
   const user = await getCurrentUser();
+  if (!user) {
+    redirect('/auth/login?next=%2Fvocab&reason=auth_required');
+  }
+
   const [decks, folders] = await Promise.all([
-    getVocabDecksForUser(user?.id ?? null),
-    getVocabFoldersForUser(user?.id ?? null),
+    getVocabDecksForUser(user.id),
+    getVocabFoldersForUser(user.id),
   ]);
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">
-      <AppHeader userEmail={user?.email} activeSkill="vocab" />
+      <AppHeader userEmail={user.email} activeSkill="vocab" />
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
         <VocabHubClient
           decks={decks}
           initialFolders={folders}
-          isLoggedIn={Boolean(user)}
-          userId={user?.id ?? null}
+          isLoggedIn={true}
+          userId={user.id}
         />
       </main>
     </div>

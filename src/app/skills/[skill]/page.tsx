@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { ArrowRight, CheckCircle2, Clock, Loader2, RotateCcw } from 'lucide-react';
 import { AppHeader } from '@/components/AppHeader';
 import {
@@ -26,7 +26,13 @@ async function SkillExercisesContent({
     getExercisesBySkill(skill),
   ]);
 
-  const attempts = user ? await getUserAttempts(user.id) : [];
+  if (!user) {
+    redirect(
+      `/auth/login?next=${encodeURIComponent(`/skills/${skill}`)}&reason=auth_required`
+    );
+  }
+
+  const attempts = await getUserAttempts(user.id);
   const meta = SKILL_META[skill];
 
   return (
@@ -77,7 +83,7 @@ async function SkillExercisesContent({
                       </span>
                       {ex.is_sample && (
                         <span className="rounded-md bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
-                          Học thử miễn phí
+                          Bài mẫu chuẩn
                         </span>
                       )}
                       {inProgress && (
