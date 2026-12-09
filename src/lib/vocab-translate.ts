@@ -248,6 +248,22 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function findPhraseInContext(phrase: string, context: string): RegExp | null {
+  const makeMatcher = (forms: string[]) =>
+    new RegExp(`(?<![\\p{L}\\p{N}])(?:${forms.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+  const exact = makeMatcher([phrase]);
+  if (exact.test(context)) return exact;
+
+  if (!/^[a-z]{3,}$/i.test(phrase)) return null;
+  const word = phrase.toLowerCase();
+  const variants = [`${word}s`, `${word}ed`, `${word}ing`];
+  if (word.endsWith('e')) variants.push(`${word}d`, `${word.slice(0, -1)}ing`);
+  if (/[^aeiou]y$/.test(word)) variants.push(`${word.slice(0, -1)}ies`, `${word.slice(0, -1)}ied`);
+  if (/(?:ch|sh|ss|x|z|o)$/.test(word)) variants.push(`${word}es`);
+  const inflected = makeMatcher(variants);
+  return inflected.test(context) ? inflected : null;
+}
+
 /**
  * Translates an English word or phrase into Vietnamese using:
  * 1. Curated built-in IELTS Academic glossary (if matched)
@@ -300,10 +316,9 @@ export async function translatePhraseInContext(input: {
   }
 
   // 3. Zero-key Neural Contextual Translation + Dictionary Senses + IPA in parallel
-  const phraseRegex = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(cleanedPhrase)}(?![A-Za-z0-9])`, 'i');
-  const hasContextMatch = Boolean(cleanContext && phraseRegex.test(cleanContext));
+  const phraseRegex = findPhraseInContext(cleanedPhrase, cleanContext);
   const originalHadQuotes = /["“”«»]/.test(cleanContext);
-  const markedContext = hasContextMatch
+  const markedContext = phraseRegex
     ? cleanContext.replace(phraseRegex, (m) => `«${m}»`)
     : cleanContext;
 
@@ -313,14 +328,18 @@ export async function translatePhraseInContext(input: {
     fetchEnglishIpa(cleanedPhrase),
   ]);
 
-  const contextualExtracted = hasContextMatch
+  const contextualExtracted = phraseRegex
     ? extractMarkedContextualTranslation(contextRes.translation, originalHadQuotes)
     : null;
 
-  const cleanedContextTranslation = contextRes.translation
+  let cleanedContextTranslation = contextRes.translation
     .replace(/[«»]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!cleanedContextTranslation && preferContext) {
+    cleanedContextTranslation = await fetchMyMemoryFallback(cleanContext);
+  }
 
   let primaryDef = contextualExtracted || standaloneRes.translation || builtIn?.definition;
   if (!primaryDef) {
@@ -350,7 +369,7 @@ export async function translatePhraseInContext(input: {
     source: contextualExtracted ? 'context_translate' : 'translate',
   };
 
-  if (result.definition) {
+  if (result.definition && (!preferContext || result.contextTranslation)) {
     setCache(cacheKey, result);
   }
   return result;

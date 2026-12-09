@@ -45,3 +45,22 @@ it('does not treat a substring of another word as an exact example match', async
   expect(result?.contextTranslation).toBe('Họ cần một đối tác.');
   expect(mockFetch.mock.calls.some(([url]) => new URL(url).searchParams.get('q') === context)).toBe(true);
 });
+
+it('finds emerged from emerge and translates it in the example without Gemini', async () => {
+  vi.stubEnv('GEMINI_API_KEY', '');
+  const context = 'The Soviet Union emerged from the ruins of an empire.';
+  const marked = 'The Soviet Union «emerged» from the ruins of an empire.';
+  const mockFetch = vi.fn(async (url: string) => {
+    if (!url.includes('translate_a')) return Response.json([]);
+    const query = new URL(url).searchParams.get('q') ?? '';
+    if (query === marked) return Response.json([[['Liên Xô «ra đời» từ đống đổ nát của một đế chế.']]]);
+    return Response.json([[['nổi lên']]]);
+  });
+  vi.stubGlobal('fetch', mockFetch);
+  const result = await translatePhraseInContext({ phrase: 'emerge', context, preferContext: true });
+  expect(result).toMatchObject({
+    definition: 'ra đời',
+    contextTranslation: 'Liên Xô ra đời từ đống đổ nát của một đế chế.',
+    source: 'context_translate',
+  });
+});
