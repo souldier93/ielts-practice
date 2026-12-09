@@ -1,59 +1,62 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { VocabTranslationResult } from '@/lib/vocab-translate';
 
+type TranslationState =
+  | { status: 'loading' | 'error' | 'unauthenticated' }
+  | { status: 'ready'; result: VocabTranslationResult };
+
 export function ContextTranslation({ term, example }: { term: string; example: string }) {
-  const [result, setResult] = useState<VocabTranslationResult | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [state, setState] = useState<TranslationState>({ status: 'loading' });
+  const [retryCount, setRetryCount] = useState(0);
+  const phrase = term.trim();
+  const context = example.trim();
 
-  if (!term.trim() || !example.trim()) return null;
+  useEffect(() => {
+    if (!phrase || !context) return;
+    const controller = new AbortController();
 
-  async function translate() {
-    setError('');
-    setLoading(true);
-    try {
-      const response = await fetch('/api/vocab/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phrase: term, context: example, preferContext: true }),
-      });
-      if (response.status === 401) {
-        setError('Bạn cần đăng nhập để dịch theo ngữ cảnh.');
-        return;
+    async function translate() {
+      try {
+        const response = await fetch('/api/vocab/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phrase, context, preferContext: true }),
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (response.status === 401) {
+          setState({ status: 'unauthenticated' });
+          return;
+        }
+        if (!response.ok) throw new Error('Translation failed');
+        const result = (await response.json()) as VocabTranslationResult;
+        if (!result.definition && !result.contextTranslation) throw new Error('Empty translation');
+        if (!controller.signal.aborted) setState({ status: 'ready', result });
+      } catch {
+        if (!controller.signal.aborted) setState({ status: 'error' });
       }
-      if (!response.ok) throw new Error('Translation failed');
-      const data = (await response.json()) as VocabTranslationResult;
-      if (!data.definition && !data.contextTranslation) throw new Error('Empty translation');
-      setResult(data);
-    } catch {
-      setError('Chưa dịch được. Bạn có thể thử lại.');
-    } finally {
-      setLoading(false);
     }
-  }
 
+    void translate();
+    return () => controller.abort();
+  }, [phrase, context, retryCount]);
+
+  if (!phrase || !context) return null;
+
+  const result = state.status === 'ready' ? state.result : null;
   const hasContextualMeaning =
     result?.source === 'gemini' || result?.source === 'context_translate';
 
   return (
     <div className="mt-2 max-w-xl text-sm leading-relaxed">
-      {!result && (
-        <button
-          type="button"
-          disabled={loading}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
-          }}
-          onClick={() => void translate()}
-          className="rounded-md px-2 py-1 text-xs font-semibold underline underline-offset-4 hover:opacity-75 disabled:opacity-50"
-        >
-          {loading ? 'Đang dịch…' : 'Dịch theo ngữ cảnh'}
-        </button>
-      )}
       <div aria-live="polite">
-        {error && <p className="mt-1 text-xs">{error}</p>}
+        {state.status === 'loading' && <p className="text-xs opacity-75">Đang dịch theo ngữ cảnh…</p>}
+        {state.status === 'unauthenticated' && (
+          <p className="text-xs">Bạn cần đăng nhập để dịch theo ngữ cảnh.</p>
+        )}
+        {state.status === 'error' && <p className="text-xs">Chưa dịch được câu ví dụ.</p>}
         {result && (
           <div className="space-y-1">
             {result.definition && (
@@ -71,6 +74,21 @@ export function ContextTranslation({ term, example }: { term: string; example: s
           </div>
         )}
       </div>
+      {state.status === 'error' && (
+        <button
+          type="button"
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+          }}
+          onClick={() => {
+            setState({ status: 'loading' });
+            setRetryCount((count) => count + 1);
+          }}
+          className="mt-1 rounded-md px-2 py-1 text-xs font-semibold underline underline-offset-4 hover:opacity-75"
+        >
+          Thử dịch lại
+        </button>
+      )}
     </div>
   );
 }
