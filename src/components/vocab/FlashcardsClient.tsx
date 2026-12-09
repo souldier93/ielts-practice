@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { ContextTranslation } from './ContextTranslation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -1475,6 +1476,11 @@ export function FlashcardsClient({
                       </p>
                     )}
                   </button>
+                  {isFlipped && activeCard.example && (
+                    <div className="flex justify-center px-5 pb-4 text-center">
+                      <ContextTranslation key={activeCard.id} term={activeCard.term} example={activeCard.example} />
+                    </div>
+                  )}
 
                   <div
                     className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-xs font-semibold ${

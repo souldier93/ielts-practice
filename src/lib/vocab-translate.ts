@@ -258,18 +258,20 @@ function escapeRegExp(str: string): string {
 export async function translatePhraseInContext(input: {
   phrase: string;
   context?: string;
+  preferContext?: boolean;
 }): Promise<VocabTranslationResult | null> {
   const cleanedPhrase = cleanSelectedPhrase(input.phrase);
   if (!cleanedPhrase) return null;
 
   const cleanContext = (input.context ?? '').replace(/\s+/g, ' ').trim().slice(0, 320);
-  const cacheKey = `${cleanedPhrase.toLowerCase()}::${cleanContext.toLowerCase()}`;
+  const preferContext = Boolean(input.preferContext && cleanContext);
+  const cacheKey = `${preferContext ? "context" : "default"}::${cleanedPhrase.toLowerCase()}::${cleanContext.toLowerCase()}`;
   const cached = translationCache.get(cacheKey);
   if (cached) return cached;
 
   // 1. Check curated IELTS Academic glossary first
   const builtIn = lookupBuiltInMeaning(cleanedPhrase);
-  if (builtIn) {
+  if (builtIn && !preferContext) {
     let contextTranslation = '';
     if (cleanContext) {
       const ctxRes = await fetchGoogleTranslate(cleanContext, false);
@@ -298,7 +300,7 @@ export async function translatePhraseInContext(input: {
   }
 
   // 3. Zero-key Neural Contextual Translation + Dictionary Senses + IPA in parallel
-  const phraseRegex = new RegExp(escapeRegExp(cleanedPhrase), 'i');
+  const phraseRegex = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(cleanedPhrase)}(?![A-Za-z0-9])`, 'i');
   const hasContextMatch = Boolean(cleanContext && phraseRegex.test(cleanContext));
   const originalHadQuotes = /["“”«»]/.test(cleanContext);
   const markedContext = hasContextMatch
@@ -320,7 +322,7 @@ export async function translatePhraseInContext(input: {
     .replace(/\s+/g, ' ')
     .trim();
 
-  let primaryDef = contextualExtracted || standaloneRes.translation;
+  let primaryDef = contextualExtracted || standaloneRes.translation || builtIn?.definition;
   if (!primaryDef) {
     primaryDef = await fetchMyMemoryFallback(cleanedPhrase);
   }
@@ -342,7 +344,7 @@ export async function translatePhraseInContext(input: {
   const result: VocabTranslationResult = {
     term: cleanedPhrase,
     definition: primaryDef,
-    phonetic: ipa,
+    phonetic: ipa || builtIn?.phonetic || '',
     alternatives: Array.from(altPool).slice(0, 5),
     contextTranslation: cleanedContextTranslation,
     source: contextualExtracted ? 'context_translate' : 'translate',

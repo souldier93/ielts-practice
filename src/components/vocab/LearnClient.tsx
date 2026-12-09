@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { ContextTranslation } from './ContextTranslation';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -1364,6 +1365,11 @@ export function LearnClient({
                       </span>
                     )}
                   </button>
+                  {cardRevealed && activeCard.example && (
+                    <div className="flex justify-center px-5 pb-4 text-center">
+                      <ContextTranslation key={activeCard.id} term={activeCard.term} example={activeCard.example} />
+                    </div>
+                  )}
                 </div>
 
                 {/* Exact Screenshot 2 Bottom Buttons: Không biết / Đã biết */}
@@ -1563,6 +1569,9 @@ export function LearnClient({
                             “{activeCard.example}”
                           </p>
                         )}
+                        {activeCard.example && (
+                          <ContextTranslation key={activeCard.id} term={activeCard.term} example={activeCard.example} />
+                        )}
                       </div>
                       <button
                         type="button"
@@ -1734,6 +1743,9 @@ export function LearnClient({
                         <p className="mt-1.5 text-xs italic opacity-85">
                           “{activeCard.example}”
                         </p>
+                      )}
+                      {activeCard.example && (
+                        <ContextTranslation key={activeCard.id} term={activeCard.term} example={activeCard.example} />
                       )}
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                         {answerFeedback.canOverride ? (

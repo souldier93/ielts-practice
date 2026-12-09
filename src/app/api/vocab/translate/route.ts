@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await translatePhraseInContext({ phrase, context });
+  const result = await translatePhraseInContext({ phrase, context, preferContext: body?.preferContext === true });
   if (!result) {
     return NextResponse.json(
       { error: 'Cụm từ không hợp lệ hoặc quá dài (tối đa 12 từ).' },
